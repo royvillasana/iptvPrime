@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guía IPTV</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">📺 Guía IPTV</div>
+  <div class="search">
+    <input id="q" type="search" placeholder="Busca lo que se está transmitiendo ahora: fútbol, noticias, Simpsons, película…" autofocus>
+    <div class="modes" role="tablist">
+      <button class="mode active" data-mode="now">Ahora</button>
+      <button class="mode" data-mode="later">Próximas 24 h</button>
+      <button class="mode" data-mode="channel">Por canal</button>
+    </div>
+  </div>
+  <div class="tools">
+    <select id="group"><option value="">Todos los grupos</option></select>
+    <label class="chk"><input type="checkbox" id="onlyEpg" checked> Solo con guía</label>
+    <button id="refresh" title="Volver a descargar lista y guía">↻</button>
+    <button id="settings" title="Configuración">⚙︎</button>
+  </div>
+</header>
+
+<div id="status" class="status"></div>
+<main id="results" class="grid"></main>
+
+<!-- configuración -->
+<dialog id="cfg">
+  <form method="dialog" class="cfgform">
+    <h2>Fuentes</h2>
+    <p class="hint">Pega la URL de tu lista M3U y la URL de la guía EPG (XMLTV, .xml o .xml.gz) que te da tu proveedor. Si tu proveedor te dio servidor, usuario y contraseña (Xtream Codes), usa el bloque de abajo y se generan solas.</p>
+    <label>Lista M3U <input id="m3uUrl" placeholder="http://servidor/get.php?username=…&password=…&type=m3u_plus&output=ts"></label>
+    <label>Guía EPG (XMLTV) <input id="epgUrl" placeholder="http://servidor/xmltv.php?username=…&password=…"></label>
+    <details>
+      <summary>Tengo servidor / usuario / contraseña (Xtream Codes)</summary>
+      <div class="xt">
+        <input id="xtHost" placeholder="http://servidor:puerto">
+        <input id="xtUser" placeholder="usuario">
+        <input id="xtPass" placeholder="contraseña" type="password">
+        <button type="button" id="xtBuild">Generar URLs</button>
+      </div>
+    </details>
+    <div class="actions">
+      <button value="cancel" type="button" id="cfgCancel">Cancelar</button>
+      <button value="ok" id="cfgSave" class="primary">Guardar y cargar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- detalle / reproductor -->
+<dialog id="detail">
+  <div class="detailbox">
+    <button class="close" id="detailClose">✕</button>
+    <div id="detailBody"></div>
+  </div>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,178 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ChannelCard, LaterCard } from "@/components/ChannelCard";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { NowPanel } from "@/components/NowPanel";
+import { GridView } from "@/components/GridView";
+import { FacetSidebar } from "@/components/FacetSidebar";
+import { VodView } from "@/components/VodView";
+import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status } from "@/lib/api";
+import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
+
+type Mode = "grid" | "now" | "later" | "channel" | "movie" | "series";
+const LIVE_MODES: Mode[] = ["grid", "now", "later", "channel"];
+
+export default function App() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [cats, setCats] = useState<GroupCount[]>([]);
+  const [q, setQ] = useState("");
+  const [mode, setMode] = useState<Mode>("grid");
+  const [filter, setFilter] = useState<Filter>(EMPTY_FILTER);
+  const [sidebar, setSidebar] = useState(true);
+  const [onlyEpg, setOnlyEpg] = useState(true);
+  const [nowItems, setNowItems] = useState<ChannelView[]>([]);
+  const [laterItems, setLaterItems] = useState<LaterItem[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [cfgOpen, setCfgOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [playing, setPlaying] = useState<PlayItem | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const seq = useRef(0);
+  const isLive = LIVE_MODES.includes(mode);
+
+  const refreshMeta = useCallback(async () => {
+    const [s, c] = await Promise.all([api.status(), api.categoriesNow(filter)]);
+    setImgPort(s.port); setStatus(s); setCats(c);
+    if (!s.config.m3uUrl) setCfgOpen(true);
+    return s;
+  }, [filter]);
+
+  const search = useCallback(async () => {
+    if (mode === "grid" || !isLive) return;
+    const id = ++seq.current;
+    setSearching(true);
+    try {
+      if (mode === "later") {
+        const r = await api.searchLater(q, filter);
+        if (id === seq.current) setLaterItems(r);
+      } else {
+        const r = await api.searchNow(q, mode === "channel" ? "channel" : "now", filter, onlyEpg);
+        if (id === seq.current) setNowItems(r);
+      }
+    } finally {
+      if (id === seq.current) setSearching(false);
+    }
+  }, [q, mode, filter, onlyEpg, isLive]);
+
+  useEffect(() => { document.documentElement.classList.add("dark"); refreshMeta(); }, [refreshMeta]);
+  useEffect(() => { const t = setTimeout(search, 150); return () => clearTimeout(t); }, [search]);
+  useEffect(() => {
+    const un = listen("guide-updated", () => { refreshMeta(); search(); setRefreshKey((k) => k + 1); });
+    const iv = setInterval(() => { search(); api.categoriesNow(filter).then(setCats); }, 60_000);
+    return () => { un.then((f) => f()); clearInterval(iv); };
+  }, [refreshMeta, search, filter]);
+
+  async function saveConfig(c: Config) {
+    setSaving(true);
+    try { await api.setConfig(c); setCfgOpen(false); }
+    catch (e) { alert("No se pudo cargar: " + e); }
+    finally { setSaving(false); await refreshMeta(); search(); setRefreshKey((k) => k + 1); }
+  }
+  async function reload() {
+    setStatus((s) => s && { ...s, loading: true });
+    try { await api.reload(); } catch { /* el error se muestra en el estado */ }
+    await refreshMeta(); search(); setRefreshKey((k) => k + 1);
+  }
+
+  const openLive = (key: number) => setPlaying({ kind: "live", key });
+  const items = mode === "later" ? laterItems : nowItems;
+  const empty = !searching && items.length === 0;
+  const activeFilters = Object.values(filter).filter(Boolean);
+
+  return (
+    <div className="flex h-screen flex-col bg-background text-foreground">
+      <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+          <div className="flex items-center gap-2 text-lg font-bold"><Tv className="size-5" /> Guía IPTV</div>
+          <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
+            <TabsList>
+              <TabsTrigger value="grid">Parrilla</TabsTrigger>
+              <TabsTrigger value="now">Ahora</TabsTrigger>
+              <TabsTrigger value="later">Próximas 24 h</TabsTrigger>
+              <TabsTrigger value="channel">Canales</TabsTrigger>
+              <TabsTrigger value="movie">Películas</TabsTrigger>
+              <TabsTrigger value="series">Series</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {isLive && (
+            <>
+              <div className="relative min-w-[260px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input value={q} onChange={(e) => setQ(e.target.value)} className="h-10 pl-9 text-base"
+                  placeholder={mode === "channel" || mode === "grid" ? "Nombre del canal o grupo…" : "¿Qué quieres ver? fútbol, noticias, Simpson, película…"} />
+              </div>
+              <Button variant={sidebar ? "secondary" : "outline"} size="icon" onClick={() => setSidebar((s) => !s)} title="Filtros por tipo"><PanelLeft /></Button>
+              {mode !== "later" && (
+                <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Switch checked={onlyEpg} onCheckedChange={setOnlyEpg} /> Solo con guía
+                </label>
+              )}
+            </>
+          )}
+          {!isLive && <div className="flex-1" />}
+          <Button variant="outline" size="icon" onClick={reload} title="Volver a descargar lista y guía" disabled={status?.loading}>
+            {status?.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          </Button>
+          <Button variant="outline" size="icon" onClick={() => setCfgOpen(true)} title="Fuentes"><Settings /></Button>
+        </div>
+        {isLive && (activeFilters.length > 0 || (mode === "now" && cats.length > 0)) && (
+          <div className="flex flex-wrap gap-1.5 px-4 pb-3">
+            {activeFilters.map((f) => <Badge key={f} className="cursor-pointer" onClick={() => setFilter({ ...filter, ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v === f).map(([k]) => [k, ""])) })}>{f} ✕</Badge>)}
+            {mode === "now" && cats.map((c) => (
+              <Badge key={c.name} variant={q.toLowerCase() === c.name.toLowerCase() ? "default" : "outline"} className="cursor-pointer"
+                onClick={() => setQ(q.toLowerCase() === c.name.toLowerCase() ? "" : c.name)}>
+                {c.name} <span className="opacity-60">{c.count}</span>
+              </Badge>
+            ))}
+          </div>
+        )}
+      </header>
+
+      <div className="flex flex-wrap gap-4 px-4 py-1.5 text-xs text-muted-foreground">
+        {status && status.config.m3uUrl ? (
+          <>
+            <span>{status.channels} canales en directo</span>
+            <span>{status.linked} con guía ({status.epgChannels} en el EPG)</span>
+            {status.vod > 0 && <span>{status.vod} películas y series</span>}
+            {status.lastUpdate && <span>Actualizado {fmtTime(Date.parse(status.lastUpdate))}</span>}
+            {status.loading && <span>Descargando lista y guía…</span>}
+            {!status.ffmpeg && <span className="text-amber-500">ffmpeg no encontrado: solo se reproducen streams HLS y MP4 dentro de la app</span>}
+          </>
+        ) : <span>Configura tus fuentes con el botón ⚙︎ para empezar.</span>}
+        {status?.error && <span className="text-red-400">Error: {status.error}</span>}
+      </div>
+
+      <NowPanel item={playing} onClose={() => setPlaying(null)} onSelect={openLive}
+        players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />
+
+      <div className="flex min-h-0 flex-1">
+        {isLive && sidebar && <FacetSidebar filter={filter} onChange={setFilter} refreshKey={refreshKey} />}
+        {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} /></div>}
+        {(mode === "now" || mode === "later" || mode === "channel") && (
+          <main className="grid flex-1 content-start gap-3 overflow-y-auto px-4 pb-10 pt-3 [grid-template-columns:repeat(auto-fill,minmax(330px,1fr))] [grid-auto-rows:max-content]">
+            {searching && items.length === 0 && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-28" />)}
+            {empty && (
+              <div className="col-span-full py-20 text-center text-muted-foreground">
+                {status?.loading ? "Cargando la guía…" : q ? `Nada coincide con «${q}»${mode === "now" ? " en este momento" : ""}.` : "Sin canales que mostrar."}
+              </div>
+            )}
+            {mode === "later"
+              ? laterItems.map((it, i) => <LaterCard key={`${it.channel.key}-${it.programme.start}-${i}`} item={it} onOpen={openLive} />)
+              : nowItems.map((v) => <ChannelCard key={v.key} v={v} onOpen={openLive} />)}
+          </main>
+        )}
+        {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={setPlaying} tmdb={!!status?.config.tmdbKey} />}
+      </div>
+
+      {status && (
+        <SettingsDialog open={cfgOpen} onOpenChange={setCfgOpen} config={status.config} onSave={saveConfig} saving={saving} />
+      )}
+    </div>
+  );
+}

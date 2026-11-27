@@ -1,0 +1,32 @@
+[package]
+name = "guia-iptv"
+version = "0.1.0"
+description = "Guía IPTV: canales con EPG y búsqueda por lo que se transmite ahora"
+authors = ["Roy Villasana"]
+edition = "2021"
+
+[lib]
+name = "guia_iptv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "blocking"] }
+flate2 = "1"
+quick-xml = "0.37"
+unicode-normalization = "0.1"
+tiny_http = "0.12"
+tokio = { version = "1", features = ["time"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

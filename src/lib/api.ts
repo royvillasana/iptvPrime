@@ -1,0 +1,78 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Config { m3uUrl: string; epgUrl: string; refreshMinutes: number; userAgent: string; tmdbKey: string }
+export interface Filter { group: string; country: string; sport: string; network: string; list: string }
+export const EMPTY_FILTER: Filter = { group: "", country: "", sport: "", network: "", list: "" };
+export interface FavItem { kind: "live" | "movie" | "series"; id: string; name: string; icon: string; ext: string }
+export interface FavList { id: string; name: string; items: FavItem[] }
+export interface ListCount { id: string; name: string; count: number }
+export interface Facets { lists: ListCount[]; countries: GroupCount[]; sports: GroupCount[]; networks: GroupCount[]; groups: GroupCount[] }
+export type VodKind = "movie" | "series";
+export interface PlayItem {
+  kind: "live" | "vod";
+  key?: number;            // canal en directo
+  url?: string;            // película o episodio
+  title?: string; subtitle?: string; poster?: string; plot?: string;
+}
+export interface Programme { start: number; stop: number; title: string; subtitle: string; desc: string; category: string }
+export interface ChannelView {
+  key: number; name: string; group: string; logo: string; url: string; hasEpg: boolean; sport: string;
+  now: Programme | null; next: Programme | null;
+}
+export interface ChannelDetail extends ChannelView { schedule: Programme[] }
+export interface LaterItem { channel: ChannelView; programme: Programme; live: boolean }
+export interface GroupCount { name: string; count: number; icon?: string }
+export interface Status {
+  config: Config; channels: number; vod: number; epgChannels: number; linked: number;
+  lastUpdate: string | null; error: string | null; loading: boolean; ffmpeg: string | null; players: string[]; port: number;
+}
+export interface GridRow { key: number; name: string; group: string; logo: string; url: string; hasEpg: boolean; programmes: Programme[] }
+export interface StreamInfo { url: string; mode: "direct" | "ffmpeg" }
+
+export const api = {
+  status: () => invoke<Status>("get_status"),
+  setConfig: (config: Config) => invoke<void>("set_config", { config }),
+  reload: () => invoke<void>("reload"),
+  groups: () => invoke<GroupCount[]>("get_groups"),
+  facets: (filter: Filter) => invoke<Facets>("get_facets_filtered", { filter }),
+  searchNow: (q: string, mode: "now" | "channel", filter: Filter, onlyEpg: boolean, limit = 400) =>
+    invoke<ChannelView[]>("search_now", { q, mode, filter, onlyEpg, limit }),
+  searchLater: (q: string, filter: Filter, hours = 24, limit = 400) =>
+    invoke<LaterItem[]>("search_later", { q, filter, hours, limit }),
+  channel: (key: number) => invoke<ChannelDetail>("get_channel", { key }),
+  grid: (q: string, filter: Filter, onlyEpg: boolean, from: number, to: number) =>
+    invoke<GridRow[]>("get_grid", { q, filter, onlyEpg, from, to }),
+  categoriesNow: (filter: Filter) => invoke<GroupCount[]>("categories_now", { filter }),
+  vodCategories: (kind: VodKind) => invoke<{ category_id: string; category_name: string }[]>("vod_categories", { kind }),
+  vodList: (kind: VodKind) => invoke<Record<string, unknown>[]>("vod_list", { kind }),
+  vodInfo: (kind: VodKind, id: string) => invoke<Record<string, unknown>>("vod_info", { kind, id }),
+  vodUrl: (kind: VodKind, id: string, ext: string) => invoke<string>("vod_url", { kind, id, ext }),
+  favLists: () => invoke<FavList[]>("fav_lists"),
+  favCreate: (name: string) => invoke<FavList[]>("fav_create", { name }),
+  favRename: (id: string, name: string) => invoke<FavList[]>("fav_rename", { id, name }),
+  favDelete: (id: string) => invoke<FavList[]>("fav_delete", { id }),
+  favSet: (listId: string, item: FavItem, on: boolean) => invoke<FavList[]>("fav_set", { listId, item, on }),
+  espn: (host: "site" | "web", path: string, query = "") => invoke<Record<string, unknown>>("espn", { host, path, query }),
+  personPhoto: (name: string) => invoke<string>("person_photo", { name }),
+  tmdb: (path: string, query = "") => invoke<Record<string, unknown>>("tmdb", { path, query }),
+  startStream: (url: string, forceFfmpeg = false) => invoke<StreamInfo>("start_stream", { url, forceFfmpeg }),
+  stopStream: () => invoke<void>("stop_stream"),
+  openExternal: (url: string, appName: string) => invoke<void>("open_external", { url, appName }),
+};
+
+export const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+export const fmtDay = (ms: number) => {
+  const d = new Date(ms), t = new Date();
+  if (d.toDateString() === t.toDateString()) return "Hoy";
+  const tm = new Date(t); tm.setDate(t.getDate() + 1);
+  if (d.toDateString() === tm.toDateString()) return "Mañana";
+  return d.toLocaleDateString("es", { weekday: "short", day: "numeric" });
+};
+export const progress = (p: Programme | null) =>
+  !p || !p.stop ? 0 : Math.min(100, Math.max(0, ((Date.now() - p.start) / (p.stop - p.start)) * 100));
+
+// ---- imágenes: las http:// del proveedor pasan por el backend (User-Agent correcto + caché en disco) ----
+let imgPort = 0;
+export const setImgPort = (p: number) => { imgPort = p; };
+const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, "0")).join("");
+export const img = (src: string) => (src && imgPort && src.startsWith("http://") ? `http://127.0.0.1:${imgPort}/img/${hex(src)}` : src);

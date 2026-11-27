@@ -1,0 +1,10 @@
+{
+  "name": "guia-iptv",
+  "version": "1.0.0",
+  "description": "Guía IPTV local: lista M3U + EPG XMLTV con búsqueda por lo que se transmite ahora",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": { "node": ">=18" }
+}

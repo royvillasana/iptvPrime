@@ -1,0 +1,1401 @@
+//! Guía IPTV: backend. Descarga la lista M3U y la guía XMLTV, las cruza,
+//! responde búsquedas y sirve el vídeo al webview (directo o vía ffmpeg -> HLS local).
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use unicode_normalization::UnicodeNormalization;
+
+// ---------- modelos ----------
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    #[serde(default)]
+    pub m3u_url: String,
+    #[serde(default)]
+    pub epg_url: String,
+    #[serde(default = "default_refresh")]
+    pub refresh_minutes: u64,
+    #[serde(default = "default_ua")]
+    pub user_agent: String,
+    #[serde(default)]
+    pub tmdb_key: String,
+}
+fn default_refresh() -> u64 {
+    180
+}
+fn default_ua() -> String {
+    "TiviMate/4.7.0".to_string()
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self { m3u_url: String::new(), epg_url: String::new(), refresh_minutes: 180, user_agent: default_ua(), tmdb_key: String::new() }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub key: usize,
+    pub tvg_id: String,
+    pub tvg_name: String,
+    pub name: String,
+    pub logo: String,
+    pub group: String,
+    pub url: String,
+    pub epg_id: Option<String>,
+    pub kind: String, // "live" | "movie" | "series"
+    pub country: String,
+    pub sport: String,
+    pub network: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Programme {
+    pub start: i64,
+    pub stop: i64,
+    pub title: String,
+    pub subtitle: String,
+    pub desc: String,
+    pub category: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelView {
+    pub key: usize,
+    pub name: String,
+    pub group: String,
+    pub logo: String,
+    pub url: String,
+    pub has_epg: bool,
+    pub sport: String,
+    pub now: Option<Programme>,
+    pub next: Option<Programme>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDetail {
+    #[serde(flatten)]
+    pub view: ChannelView,
+    pub schedule: Vec<Programme>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterItem {
+    pub channel: ChannelView,
+    pub programme: Programme,
+    pub live: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCount {
+    pub name: String,
+    pub count: usize,
+    #[serde(default)]
+    pub icon: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub config: Config,
+    pub channels: usize,
+    pub vod: usize,
+    pub epg_channels: usize,
+    pub linked: usize,
+    pub last_update: Option<String>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub ffmpeg: Option<String>,
+    pub players: Vec<String>,
+    pub port: u16,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    pub url: String,
+    pub mode: String, // "direct" | "ffmpeg"
+}
+
+#[derive(Default)]
+struct Store {
+    channels: Vec<Channel>,
+    programmes: HashMap<String, Vec<Programme>>,
+    last_update: Option<String>,
+    error: Option<String>,
+    linked: usize,
+}
+
+pub struct AppState {
+    store: Mutex<Store>,
+    config: Mutex<Config>,
+    loading: AtomicBool,
+    player: Mutex<Option<Child>>,
+    hls_dir: PathBuf,
+    port: u16,
+    config_path: PathBuf,
+    api_cache: Mutex<HashMap<String, (std::time::Instant, serde_json::Value)>>,
+    favs: Mutex<Vec<FavList>>,
+    favs_path: PathBuf,
+    server_ua: std::sync::Arc<Mutex<String>>,
+}
+
+// ---------- utilidades ----------
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn iso_now() -> String {
+    // ISO 8601 sencillo en UTC, sin dependencias
+    let secs = now_ms() / 1000;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// "20261127200000 +0000" -> milisegundos epoch
+fn parse_xmltv_time(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 8 {
+        return None;
+    }
+    let num = |a: usize, b: usize, def: i64| -> i64 {
+        digits.get(a..b).and_then(|x| x.parse().ok()).unwrap_or(def)
+    };
+    let (y, mo, d) = (num(0, 4, 1970), num(4, 6, 1), num(6, 8, 1));
+    let (h, mi, se) = (num(8, 10, 0), num(10, 12, 0), num(12, 14, 0));
+    let rest = s[digits.len()..].trim();
+    let mut off_min = 0i64;
+    if rest.len() >= 5 && rest.is_ascii() {
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let hh: i64 = rest[1..3].parse().unwrap_or(0);
+        let mm: i64 = rest[3..5].parse().unwrap_or(0);
+        off_min = sign * (hh * 60 + mm);
+    }
+    let secs = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - off_min * 60;
+    Some(secs * 1000)
+}
+
+/// minúsculas y sin tildes: "Fútbol" -> "futbol"
+fn fold(s: &str) -> String {
+    s.nfd().filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).collect::<String>().to_lowercase()
+}
+
+/// nombre normalizado para cruzar canal con EPG: "ESPN HD" == "espn"
+fn norm_name(s: &str) -> String {
+    const DROP: [&str; 11] = ["hd", "fhd", "uhd", "4k", "sd", "hevc", "h265", "h.265", "raw", "vip", "fullhd"];
+    fold(s)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty() && !DROP.contains(t))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn contains_any(q: &str, fields: &[&str]) -> bool {
+    fields.iter().any(|f| !f.is_empty() && fold(f).contains(q))
+}
+
+// ---------- descarga ----------
+
+async fn fetch_bytes(src: &str, ua: &str) -> Result<Vec<u8>, String> {
+    let bytes = if src.starts_with("http://") || src.starts_with("https://") {
+        let client = reqwest::Client::builder()
+            .user_agent(if ua.is_empty() { "Mozilla/5.0" } else { ua })
+            .timeout(Duration::from_secs(240))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let res = client.get(src).send().await.map_err(|e| format!("No se pudo descargar: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("El servidor respondió HTTP {} para {}", res.status().as_u16(), src));
+        }
+        res.bytes().await.map_err(|e| e.to_string())?.to_vec()
+    } else {
+        std::fs::read(src.trim_start_matches("file://")).map_err(|e| format!("No se pudo leer {src}: {e}"))?
+    };
+    if bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut out).map_err(|e| format!("gzip: {e}"))?;
+        return Ok(out);
+    }
+    Ok(bytes)
+}
+
+// ---------- M3U ----------
+
+fn parse_attrs(line: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphanumeric() || b[i] == b'-' || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-' || b[i] == b'_') {
+                i += 1;
+            }
+            if i + 1 < b.len() && b[i] == b'=' && b[i + 1] == b'"' {
+                let vstart = i + 2;
+                if let Some(end) = line[vstart..].find('"') {
+                    out.insert(line[start..i].to_lowercase(), line[vstart..vstart + end].to_string());
+                    i = vstart + end + 1;
+                    continue;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn parse_m3u(text: &str) -> Vec<Channel> {
+    let mut out = Vec::new();
+    let mut cur: Option<Channel> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with("#EXTINF") {
+            let attrs = parse_attrs(line);
+            let name = match line.rfind("\",") {
+                Some(q) => line[q + 2..].trim().to_string(),
+                None => line.splitn(2, ',').nth(1).unwrap_or("").trim().to_string(),
+            };
+            let get = |k: &str| attrs.get(k).cloned().unwrap_or_default();
+            let tvg_name = get("tvg-name");
+            cur = Some(Channel {
+                key: 0,
+                tvg_id: get("tvg-id"),
+                name: if name.is_empty() { if tvg_name.is_empty() { "Canal".into() } else { tvg_name.clone() } } else { name },
+                tvg_name,
+                logo: get("tvg-logo"),
+                group: { let g = get("group-title"); if g.is_empty() { "Sin grupo".into() } else { g } },
+                url: String::new(),
+                epg_id: None,
+                kind: String::from("live"),
+                country: String::new(), sport: String::new(), network: String::new(),
+            });
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if let Some(mut ch) = cur.take() {
+                ch.url = line.to_string();
+                ch.kind = if line.contains("/movie/") { "movie" } else if line.contains("/series/") { "series" } else { "live" }.to_string();
+                ch.key = out.len();
+                classify(&mut ch);
+                out.push(ch);
+            }
+        }
+    }
+    out
+}
+
+// ---------- clasificación: país, deporte, cadena ----------
+
+const COUNTRIES: &[(&str, &str)] = &[
+    ("ES", "España"), ("ESPAÑA", "España"), ("ESPANA", "España"), ("SPAIN", "España"),
+    ("US", "Estados Unidos"), ("USA", "Estados Unidos"), ("UK", "Reino Unido"), ("MX", "México"), ("MEXICO", "México"),
+    ("AR", "Argentina"), ("ARGENTINA", "Argentina"), ("CO", "Colombia"), ("COLOMBIA", "Colombia"), ("CL", "Chile"), ("CHILE", "Chile"),
+    ("PE", "Perú"), ("PERU", "Perú"), ("VE", "Venezuela"), ("VENEZUELA", "Venezuela"), ("EC", "Ecuador"), ("ECUADOR", "Ecuador"),
+    ("UY", "Uruguay"), ("URUGUAY", "Uruguay"), ("PY", "Paraguay"), ("BO", "Bolivia"), ("CR", "Costa Rica"), ("PA", "Panamá"),
+    ("DO", "República Dominicana"), ("PR", "Puerto Rico"), ("CU", "Cuba"), ("GT", "Guatemala"), ("HN", "Honduras"), ("SV", "El Salvador"), ("NI", "Nicaragua"),
+    ("BR", "Brasil"), ("BRASIL", "Brasil"), ("BRAZIL", "Brasil"), ("PT", "Portugal"), ("PORTUGAL", "Portugal"), ("FR", "Francia"), ("FRANCE", "Francia"),
+    ("IT", "Italia"), ("ITALY", "Italia"), ("DE", "Alemania"), ("GERMANY", "Alemania"), ("NL", "Países Bajos"), ("BE", "Bélgica"), ("CH", "Suiza"),
+    ("CA", "Canadá"), ("CANADA", "Canadá"), ("LATINO", "Latino"), ("LATIN", "Latino"), ("LAT", "Latino"), ("INDIA", "India"), ("IN", "India"),
+    ("TR", "Turquía"), ("GR", "Grecia"), ("PL", "Polonia"), ("RO", "Rumanía"), ("RU", "Rusia"), ("ARABIC", "Árabe"), ("ARAB", "Árabe"),
+    ("AU", "Australia"), ("ENGLISH", "Inglés"), ("EN", "Inglés"), ("24/7", "24/7"),
+];
+
+const SPORTS: &[(&str, &[&str])] = &[
+    ("Fútbol", &["futbol", "football", "soccer", "laliga", "la liga", "premier", "bundesliga", "serie a", "ligue 1", "champions", "campeones", "libertadores", "mls", "copa", "dazn laliga", "liga mx", "eredivisie", "calcio", "futebol", "gol ", "goltv", "win sports"]),
+    ("Fútbol americano", &["nfl", "american football", "college football", "ncaaf"]),
+    ("Béisbol", &["beisbol", "béisbol", "baseball", "mlb", "lidom", "lmp", "lvbp"]),
+    ("Básquet", &["basket", "baloncesto", "nba", "acb", "euroleague", "euroliga", "ncaab", "wnba"]),
+    ("Tenis", &["tenis", "tennis", "atp", "wta", "roland", "wimbledon"]),
+    ("Motor", &["formula", "fórmula", "f1", "motogp", "moto gp", "nascar", "indycar", "rally", "dakar", "motor"]),
+    ("Golf", &["golf", "pga"]),
+    ("Combate", &["ufc", "boxeo", "boxing", "mma", "wwe", "lucha", "wrestling", "bellator", "kombat"]),
+    ("Hockey", &["hockey", "nhl"]),
+    ("Ciclismo", &["ciclismo", "cycling", "tour de france", "vuelta", "giro"]),
+    ("Rugby", &["rugby"]),
+    ("Cricket", &["cricket"]),
+    ("Deportes", &["deporte", "sport", "espn", "eurosport", "dazn", "tudn", "fox sports", "tnt sports", "bein", "sky sports", "directv sports", "dsports", "tyc", "nbc sports", "cbs sports", "bt sport", "movistar deportes", "teledeporte", "m+ deportes", "#vamos", "vamos"]),
+];
+
+const NETWORKS: &[(&str, &[&str])] = &[
+    ("ESPN", &["espn"]), ("DirecTV Sports", &["directv sports", "dsports", "dgo"]), ("TNT Sports", &["tnt sports", "tnt deportes"]),
+    ("DAZN", &["dazn"]), ("Movistar+", &["movistar", "m+ ", "m+", "#vamos", "vamos"]), ("Fox Sports", &["fox sports", "foxsports"]),
+    ("beIN Sports", &["bein"]), ("Sky Sports", &["sky sports", "sky sport"]), ("TUDN", &["tudn", "univision deportes"]), ("TyC Sports", &["tyc"]),
+    ("Win Sports", &["win sports"]), ("Eurosport", &["eurosport"]), ("LaLiga TV", &["laliga tv", "laligatv"]), ("GolTV", &["goltv", "gol tv"]),
+    ("NBA TV", &["nba tv"]), ("MLB Network", &["mlb network", "mlb net"]), ("NFL Network", &["nfl network", "nfl net", "nfl redzone"]),
+    ("Canal+", &["canal+", "canal +"]), ("Claro Sports", &["claro sports"]), ("Teledeporte", &["teledeporte"]), ("ESPN Deportes", &["espn deportes"]),
+    ("Fox Deportes", &["fox deportes"]), ("Azteca Deportes", &["azteca deportes"]), ("NBC Sports", &["nbc sports", "nbcsn"]), ("CBS Sports", &["cbs sports"]),
+    ("Bally Sports", &["bally"]), ("MSG", &["msg "]), ("Paramount+", &["paramount"]), ("Premier Sports", &["premier sports"]),
+];
+
+fn classify(ch: &mut Channel) {
+    let g = ch.group.trim();
+    let name_f = fold(&ch.name);
+    let group_f = fold(g);
+    // país: prefijo del grupo ("ES - FUTBOL", "ESPAÑA - Drama", "US: Locals") o del nombre ("|ES| ...")
+    let prefix = g.split(|c| c == '-' || c == ':' || c == '|' || c == '>')
+        .next().unwrap_or("").trim().to_uppercase();
+    let name_prefix = ch.name.trim().strip_prefix('|').and_then(|r| r.split('|').next()).map(|x| x.trim().to_uppercase()).unwrap_or_default();
+    let mut country = String::new();
+    for cand in [prefix.as_str(), name_prefix.as_str()] {
+        if cand.is_empty() { continue; }
+        if let Some((_, n)) = COUNTRIES.iter().find(|(code, _)| *code == cand) { country = n.to_string(); break; }
+    }
+    ch.country = if country.is_empty() { "Otros".into() } else { country };
+    // deporte: primero el grupo, luego el nombre
+    let hay = format!("{group_f} {name_f}");
+    for (sport, kws) in SPORTS {
+        if kws.iter().any(|k| hay.contains(k)) { ch.sport = sport.to_string(); break; }
+    }
+    // cadena: por nombre del canal
+    for (net, kws) in NETWORKS {
+        if kws.iter().any(|k| name_f.contains(k)) { ch.network = net.to_string(); break; }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FavItem {
+    pub kind: String, // "live" | "movie" | "series"
+    pub id: String,   // directo: URL del stream; vod: stream_id / series_id
+    pub name: String,
+    pub icon: String,
+    pub ext: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FavList {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<FavItem>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCount { pub id: String, pub name: String, pub count: usize }
+
+fn save_favs(state: &AppState) {
+    let favs = state.favs.lock().unwrap();
+    if let Some(dir) = state.favs_path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(&state.favs_path, serde_json::to_string_pretty(&*favs).unwrap_or_default());
+}
+
+fn fav_ids(state: &AppState, list_id: &str) -> Option<HashSet<String>> {
+    if list_id.is_empty() { return None; }
+    let favs = state.favs.lock().unwrap();
+    Some(favs.iter().find(|l| l.id == list_id).map(|l| l.items.iter().filter(|i| i.kind == "live").map(|i| i.id.clone()).collect()).unwrap_or_default())
+}
+
+#[derive(Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Filter {
+    pub group: String,
+    pub country: String,
+    pub sport: String,
+    pub network: String,
+    pub list: String, // id de una lista de favoritos
+}
+impl Filter {
+    fn pass(&self, ch: &Channel, favs: Option<&HashSet<String>>) -> bool {
+        self.accepts(ch) && favs.map_or(true, |s| s.contains(&ch.url))
+    }
+    fn accepts(&self, ch: &Channel) -> bool {
+        ch.kind == "live"
+            && (self.group.is_empty() || ch.group == self.group)
+            && (self.country.is_empty() || ch.country == self.country)
+            && (self.sport.is_empty() || ch.sport == self.sport || (self.sport == "Deportes" && !ch.sport.is_empty()))
+            && (self.network.is_empty() || ch.network == self.network)
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Facets {
+    pub lists: Vec<ListCount>,
+    pub countries: Vec<GroupCount>,
+    pub sports: Vec<GroupCount>,
+    pub networks: Vec<GroupCount>,
+    pub groups: Vec<GroupCount>,
+}
+
+// ---------- XMLTV ----------
+
+struct Epg {
+    names: HashMap<String, Vec<String>>,
+    programmes: HashMap<String, Vec<Programme>>,
+}
+
+fn parse_xmltv(text: &str) -> Result<Epg, String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().trim_text(true);
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut programmes: HashMap<String, Vec<Programme>> = HashMap::new();
+
+    let mut cur_channel: Option<String> = None;
+    let mut cur_prog: Option<(String, Programme)> = None; // (epg channel id, programa)
+    let mut field = String::new(); // elemento de texto actual dentro de programme/channel
+    let mut buf = String::new();
+
+    loop {
+        match reader.read_event() {
+            Err(e) => return Err(format!("EPG mal formado: {e}")),
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let attr = |k: &[u8]| -> String {
+                    e.attributes().flatten().find(|a| a.key.as_ref() == k)
+                        .and_then(|a| a.unescape_value().ok()).map(|v| v.to_string()).unwrap_or_default()
+                };
+                match tag.as_str() {
+                    "channel" => cur_channel = Some(attr(b"id")),
+                    "programme" => {
+                        let p = Programme {
+                            start: parse_xmltv_time(&attr(b"start")).unwrap_or(0),
+                            stop: parse_xmltv_time(&attr(b"stop")).unwrap_or(0),
+                            title: String::new(), subtitle: String::new(), desc: String::new(), category: String::new(),
+                        };
+                        cur_prog = Some((attr(b"channel"), p));
+                    }
+                    "display-name" | "title" | "sub-title" | "desc" | "category" => { field = tag; buf.clear(); }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if !field.is_empty() { buf.push_str(&t.unescape().unwrap_or_default()); }
+            }
+            Ok(Event::CData(c)) => {
+                if !field.is_empty() { buf.push_str(&String::from_utf8_lossy(&c)); }
+            }
+            Ok(Event::End(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                match tag.as_str() {
+                    "channel" => { cur_channel = None; }
+                    "programme" => {
+                        if let Some((id, p)) = cur_prog.take() {
+                            if p.start > 0 { programmes.entry(id).or_default().push(p); }
+                        }
+                    }
+                    "display-name" => {
+                        if let Some(id) = &cur_channel { names.entry(id.clone()).or_default().push(buf.trim().to_string()); }
+                        field.clear();
+                    }
+                    "title" | "sub-title" | "desc" | "category" => {
+                        if let Some((_, p)) = cur_prog.as_mut() {
+                            let v = buf.trim().to_string();
+                            match tag.as_str() {
+                                "title" => if p.title.is_empty() { p.title = v },
+                                "sub-title" => if p.subtitle.is_empty() { p.subtitle = v },
+                                "desc" => if p.desc.is_empty() { p.desc = v },
+                                _ => { if !v.is_empty() { if !p.category.is_empty() { p.category.push_str(", "); } p.category.push_str(&v); } }
+                            }
+                        }
+                        field.clear();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    for list in programmes.values_mut() {
+        list.sort_by_key(|p| p.start);
+    }
+    Ok(Epg { names, programmes })
+}
+
+// ---------- cruce canal <-> EPG ----------
+
+fn link_epg(channels: &mut [Channel], names: &HashMap<String, Vec<String>>, programmes: &HashMap<String, Vec<Programme>>) -> usize {
+    let mut by_name: HashMap<String, String> = HashMap::new();
+    for (id, dns) in names {
+        by_name.entry(norm_name(id)).or_insert_with(|| id.clone());
+        for d in dns {
+            by_name.entry(norm_name(d)).or_insert_with(|| id.clone());
+        }
+    }
+    for id in programmes.keys() {
+        by_name.entry(norm_name(id)).or_insert_with(|| id.clone());
+    }
+    let mut linked = 0;
+    for ch in channels.iter_mut() {
+        ch.epg_id = if !ch.tvg_id.is_empty() && programmes.contains_key(&ch.tvg_id) {
+            Some(ch.tvg_id.clone())
+        } else {
+            by_name.get(&norm_name(&ch.tvg_name)).or_else(|| by_name.get(&norm_name(&ch.name))).cloned()
+        };
+        if ch.epg_id.as_ref().map(|id| programmes.contains_key(id)).unwrap_or(false) {
+            linked += 1;
+        }
+    }
+    linked
+}
+
+fn now_and_next(list: Option<&Vec<Programme>>, t: i64) -> (Option<Programme>, Option<Programme>) {
+    let Some(list) = list else { return (None, None) };
+    for (i, p) in list.iter().enumerate() {
+        let stop = if p.stop > 0 { p.stop } else { list.get(i + 1).map(|n| n.start).unwrap_or(i64::MAX) };
+        if p.start <= t && t < stop {
+            return (Some(p.clone()), list.get(i + 1).cloned());
+        }
+        if p.start > t {
+            return (None, Some(p.clone()));
+        }
+    }
+    (None, None)
+}
+
+fn view(store: &Store, ch: &Channel, t: i64) -> ChannelView {
+    let list = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id));
+    let (now, next) = now_and_next(list, t);
+    ChannelView {
+        key: ch.key, name: ch.name.clone(), group: ch.group.clone(), logo: ch.logo.clone(), url: ch.url.clone(),
+        has_epg: list.is_some(), sport: ch.sport.clone(), now, next,
+    }
+}
+
+// ---------- recarga ----------
+
+async fn do_reload(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if state.loading.swap(true, Ordering::SeqCst) {
+        return Ok(()); // ya en curso
+    }
+    let cfg = state.config.lock().unwrap().clone();
+    let result: Result<(Vec<Channel>, Option<Epg>), String> = async {
+        let m3u = if cfg.m3u_url.is_empty() { Vec::new() } else { fetch_bytes(&cfg.m3u_url, &cfg.user_agent).await? };
+        let epg = if cfg.epg_url.is_empty() { None } else { Some(fetch_bytes(&cfg.epg_url, &cfg.user_agent).await?) };
+        tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<Channel>, Option<Epg>), String> {
+            let channels = parse_m3u(&String::from_utf8_lossy(&m3u));
+            let epg = match epg { Some(b) => Some(parse_xmltv(&String::from_utf8_lossy(&b))?), None => None };
+            Ok((channels, epg))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    .await;
+
+    {
+        let mut store = state.store.lock().unwrap();
+        match result {
+            Ok((mut channels, epg)) => {
+                if let Some(epg) = epg {
+                    store.programmes = epg.programmes;
+                    store.linked = link_epg(&mut channels, &epg.names, &store.programmes);
+                } else {
+                    let names = HashMap::new();
+                    store.linked = link_epg(&mut channels, &names, &store.programmes);
+                }
+                store.channels = channels;
+                store.last_update = Some(iso_now());
+                store.error = None;
+            }
+            Err(e) => store.error = Some(e),
+        }
+    }
+    state.loading.store(false, Ordering::SeqCst);
+    let _ = app.emit("guide-updated", ());
+    let err = state.store.lock().unwrap().error.clone();
+    match err { Some(e) => Err(e), None => Ok(()) }
+}
+
+// ---------- servidor HLS local ----------
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return None; }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+fn sniff_image_type(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" }
+    else if b.starts_with(&[0xFF, 0xD8]) { "image/jpeg" }
+    else if b.starts_with(b"GIF8") { "image/gif" }
+    else if b.len() > 12 && &b[8..12] == b"WEBP" { "image/webp" }
+    else if b.starts_with(b"<svg") || b.starts_with(b"<?xml") { "image/svg+xml" }
+    else { "application/octet-stream" }
+}
+
+/// Sirve /img/<url en hex>: descarga la imagen con el User-Agent del proveedor y la guarda en caché.
+fn serve_image(req: tiny_http::Request, hex: &str, img_dir: &Path, ua: &str) {
+    let h = |k: &str, v: &str| tiny_http::Header::from_bytes(k, v).unwrap();
+    let url = hex_decode(hex).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        let _ = req.respond(tiny_http::Response::from_string("url inválida").with_status_code(400));
+        return;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&url, &mut hasher);
+    let file = img_dir.join(format!("{:016x}", std::hash::Hasher::finish(&hasher)));
+    let data = match std::fs::read(&file) {
+        Ok(d) if !d.is_empty() => d,
+        _ => {
+            let client = reqwest::blocking::Client::builder()
+                .user_agent(if ua.is_empty() { "Mozilla/5.0" } else { ua })
+                .timeout(Duration::from_secs(20)).build();
+            let got = client.ok().and_then(|c| c.get(&url).send().ok()).filter(|r| r.status().is_success()).and_then(|r| r.bytes().ok());
+            match got {
+                Some(b) if !b.is_empty() && sniff_image_type(&b) != "application/octet-stream" => { let _ = std::fs::write(&file, &b); b.to_vec() }
+                _ => { let _ = req.respond(tiny_http::Response::from_string("no disponible").with_status_code(404)); return; }
+            }
+        }
+    };
+    let ct = sniff_image_type(&data);
+    let _ = req.respond(tiny_http::Response::from_data(data)
+        .with_header(h("Content-Type", ct))
+        .with_header(h("Access-Control-Allow-Origin", "*"))
+        .with_header(h("Cache-Control", "public, max-age=604800")));
+}
+
+fn start_hls_server(dir: PathBuf, img_dir: PathBuf, ua: std::sync::Arc<Mutex<String>>) -> u16 {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("no se pudo abrir el servidor HLS local");
+    let port = match server.server_addr() {
+        tiny_http::ListenAddr::IP(a) => a.port(),
+        _ => 0,
+    };
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let path = req.url().trim_start_matches('/').split('?').next().unwrap_or("").to_string();
+            if let Some(hex) = path.strip_prefix("img/") {
+                let (hex, img_dir, ua) = (hex.to_string(), img_dir.clone(), ua.lock().unwrap().clone());
+                std::thread::spawn(move || serve_image(req, &hex, &img_dir, &ua));
+                continue;
+            }
+            let file = dir.join(&path);
+            let h = |k: &str, v: &str| tiny_http::Header::from_bytes(k, v).unwrap();
+            if path.is_empty() || path.contains("..") || !file.is_file() {
+                let _ = req.respond(tiny_http::Response::from_string("no encontrado").with_status_code(404));
+                continue;
+            }
+            let ct = match file.extension().and_then(|e| e.to_str()) {
+                Some("m3u8") => "application/vnd.apple.mpegurl",
+                Some("ts") => "video/mp2t",
+                Some("m4s") | Some("mp4") => "video/mp4",
+                _ => "application/octet-stream",
+            };
+            let data = std::fs::read(&file).unwrap_or_default();
+            let _ = req.respond(
+                tiny_http::Response::from_data(data)
+                    .with_header(h("Content-Type", ct))
+                    .with_header(h("Access-Control-Allow-Origin", "*"))
+                    .with_header(h("Cache-Control", "no-cache, no-store")),
+            );
+        }
+    });
+    port
+}
+
+fn find_ffmpeg() -> Option<PathBuf> {
+    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"] {
+        if Path::new(p).is_file() { return Some(PathBuf::from(p)); }
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for d in path.split(':') {
+            let c = Path::new(d).join("ffmpeg");
+            if c.is_file() { return Some(c); }
+        }
+    }
+    None
+}
+
+fn installed_players() -> Vec<String> {
+    ["VLC", "IINA", "mpv"].iter()
+        .filter(|a| Path::new(&format!("/Applications/{a}.app")).exists())
+        .map(|a| a.to_string())
+        .collect()
+}
+
+/// Mata al hijo (/bin/sh) y a todo su grupo de procesos (ffmpeg incluido).
+/// `child.kill()` a secas solo mataría al sh y dejaría ffmpeg huérfano escribiendo en la carpeta HLS.
+fn kill_tree(child: &mut Child) {
+    let _ = Command::new("kill").args(["-TERM", &format!("-{}", child.id())]).status();
+    let _ = child.kill();
+    let _ = child.wait();
+    // por si ffmpeg aún no ha salido: SIGKILL al grupo y breve espera
+    let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).status();
+    std::thread::sleep(Duration::from_millis(100));
+}
+
+fn stop_player(state: &AppState) {
+    if let Some(mut child) = state.player.lock().unwrap().take() {
+        kill_tree(&mut child);
+    }
+}
+
+/// Al arrancar: elimina ffmpeg de instancias anteriores que sigan escribiendo en nuestra carpeta HLS.
+fn kill_stale_ffmpeg() {
+    let _ = Command::new("pkill").args(["-f", "guia-iptv-hls"]).status();
+}
+
+// ---------- favoritos ----------
+
+#[tauri::command]
+fn fav_lists(state: State<'_, AppState>) -> Vec<FavList> {
+    state.favs.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn fav_create(state: State<'_, AppState>, name: String) -> Vec<FavList> {
+    let name = name.trim().to_string();
+    if !name.is_empty() {
+        let id = format!("l{}", now_ms());
+        state.favs.lock().unwrap().push(FavList { id, name, items: Vec::new() });
+        save_favs(&state);
+    }
+    state.favs.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn fav_rename(state: State<'_, AppState>, id: String, name: String) -> Vec<FavList> {
+    let name = name.trim().to_string();
+    if !name.is_empty() {
+        if let Some(l) = state.favs.lock().unwrap().iter_mut().find(|l| l.id == id) { l.name = name; }
+        save_favs(&state);
+    }
+    state.favs.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn fav_delete(state: State<'_, AppState>, id: String) -> Vec<FavList> {
+    {
+        let mut favs = state.favs.lock().unwrap();
+        if favs.len() > 1 { favs.retain(|l| l.id != id); }
+    }
+    save_favs(&state);
+    state.favs.lock().unwrap().clone()
+}
+
+/// Añade (on=true) o quita un elemento de una lista.
+#[tauri::command]
+fn fav_set(state: State<'_, AppState>, list_id: String, item: FavItem, on: bool) -> Vec<FavList> {
+    {
+        let mut favs = state.favs.lock().unwrap();
+        if let Some(l) = favs.iter_mut().find(|l| l.id == list_id) {
+            l.items.retain(|i| !(i.kind == item.kind && i.id == item.id));
+            if on { l.items.push(item); }
+        }
+    }
+    save_favs(&state);
+    state.favs.lock().unwrap().clone()
+}
+
+// ---------- API Xtream (películas y series) ----------
+
+struct Creds { host: String, user: String, pass: String }
+
+/// Saca servidor, usuario y contraseña de la URL get.php de la lista.
+fn xtream_creds(cfg: &Config) -> Option<Creds> {
+    let u = &cfg.m3u_url;
+    if !u.contains("get.php") { return None; }
+    let host = u.split("/get.php").next()?.to_string();
+    let qs = u.split('?').nth(1)?;
+    let mut user = None; let mut pass = None;
+    for kv in qs.split('&') {
+        let mut it = kv.splitn(2, '=');
+        match (it.next(), it.next()) {
+            (Some("username"), Some(v)) => user = Some(v.to_string()),
+            (Some("password"), Some(v)) => pass = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    Some(Creds { host, user: user?, pass: pass? })
+}
+
+async fn http_json(url: &str, ua: &str, timeout: u64) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(if ua.is_empty() { "Mozilla/5.0" } else { ua })
+        .timeout(Duration::from_secs(timeout))
+        .build().map_err(|e| e.to_string())?;
+    let res = client.get(url).send().await.map_err(|e| format!("No se pudo conectar: {e}"))?;
+    if !res.status().is_success() { return Err(format!("El servidor respondió HTTP {}", res.status().as_u16())); }
+    let text = res.text().await.map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|_| "La respuesta no es JSON válido".to_string())
+}
+
+/// Llama a player_api.php con caché en memoria (6 h para listas, 24 h para fichas).
+async fn xtream(app: &AppHandle, action: &str, extra: &str, ttl_secs: u64) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    let (cfg, key) = { let c = state.config.lock().unwrap().clone(); (c, format!("{action}?{extra}")) };
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get(&key) {
+        if t.elapsed() < Duration::from_secs(ttl_secs) { return Ok(v.clone()); }
+    }
+    let c = xtream_creds(&cfg).ok_or("La lista no es de tipo Xtream (get.php): películas y series no disponibles")?;
+    let url = format!("{}/player_api.php?username={}&password={}&action={}{}", c.host, c.user, c.pass, action, if extra.is_empty() { String::new() } else { format!("&{extra}") });
+    let v = http_json(&url, &cfg.user_agent, 120).await?;
+    state.api_cache.lock().unwrap().insert(key, (std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
+/// kind: "movie" | "series"
+#[tauri::command]
+async fn vod_categories(app: AppHandle, kind: String) -> Result<serde_json::Value, String> {
+    xtream(&app, if kind == "series" { "get_series_categories" } else { "get_vod_categories" }, "", 6 * 3600).await
+}
+
+#[tauri::command]
+async fn vod_list(app: AppHandle, kind: String) -> Result<serde_json::Value, String> {
+    xtream(&app, if kind == "series" { "get_series" } else { "get_vod_streams" }, "", 6 * 3600).await
+}
+
+#[tauri::command]
+async fn vod_info(app: AppHandle, kind: String, id: String) -> Result<serde_json::Value, String> {
+    let id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
+    if kind == "series" { xtream(&app, "get_series_info", &format!("series_id={id}"), 24 * 3600).await }
+    else { xtream(&app, "get_vod_info", &format!("vod_id={id}"), 24 * 3600).await }
+}
+
+/// URL de reproducción de una película o episodio.
+#[tauri::command]
+fn vod_url(state: State<'_, AppState>, kind: String, id: String, ext: String) -> Result<String, String> {
+    let cfg = state.config.lock().unwrap().clone();
+    let c = xtream_creds(&cfg).ok_or("Lista sin credenciales Xtream")?;
+    let id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
+    let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
+    Ok(format!("{}/{}/{}/{}/{}.{}", c.host, if kind == "series" { "series" } else { "movie" }, c.user, c.pass, id, ext))
+}
+
+/// Proxy opcional a TMDB (solo rutas de lectura) si el usuario puso su clave en ⚙︎.
+#[tauri::command]
+async fn tmdb(app: AppHandle, path: String, query: String) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    let cfg = state.config.lock().unwrap().clone();
+    if cfg.tmdb_key.is_empty() { return Err("Sin clave de TMDB".into()); }
+    if path.contains("..") || path.contains('?') || !path.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '_' || c == '-') {
+        return Err("Ruta TMDB inválida".into());
+    }
+    let key = format!("tmdb:{path}?{query}");
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get(&key) {
+        if t.elapsed() < Duration::from_secs(24 * 3600) { return Ok(v.clone()); }
+    }
+    let url = format!("https://api.themoviedb.org/3/{}?api_key={}&language=es-ES{}", path.trim_start_matches('/'), cfg.tmdb_key, if query.is_empty() { String::new() } else { format!("&{query}") });
+    let v = http_json(&url, "GuiaIPTV/1.0", 30).await?;
+    state.api_cache.lock().unwrap().insert(key, (std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
+// ---------- fotos de actores ----------
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn wiki_thumb(v: &serde_json::Value) -> Option<String> {
+    v.get("query")?.get("pages")?.as_object()?.values()
+        .find_map(|p| p.get("thumbnail")?.get("source")?.as_str().map(|s| s.to_string()))
+}
+
+/// Foto de un actor: TMDB si hay clave; si no, la imagen de su página de Wikipedia (es, luego en).
+#[tauri::command]
+async fn person_photo(app: AppHandle, name: String) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let name = name.trim().to_string();
+    if name.is_empty() { return Ok(String::new()); }
+    let key = format!("photo:{name}");
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get(&key) {
+        if t.elapsed() < Duration::from_secs(7 * 24 * 3600) { return Ok(v.as_str().unwrap_or("").to_string()); }
+    }
+    let tmdb_key = state.config.lock().unwrap().tmdb_key.clone();
+    let mut photo = String::new();
+    if !tmdb_key.is_empty() {
+        let url = format!("https://api.themoviedb.org/3/search/person?api_key={}&query={}", tmdb_key, url_encode(&name));
+        if let Ok(v) = http_json(&url, "GuiaIPTV/1.0", 20).await {
+            if let Some(p) = v.get("results").and_then(|r| r.get(0)).and_then(|r| r.get("profile_path")).and_then(|p| p.as_str()) {
+                photo = format!("https://image.tmdb.org/t/p/w185{p}");
+            }
+        }
+    }
+    if photo.is_empty() {
+        let ua = "GuiaIPTV/1.0 (aplicacion local de escritorio)";
+        'langs: for lang in ["es", "en"] {
+            let exact = format!("https://{lang}.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=240&redirects=1&titles={}", url_encode(&name));
+            if let Ok(v) = http_json(&exact, ua, 15).await { if let Some(t) = wiki_thumb(&v) { photo = t; break 'langs; } }
+            let search = format!("https://{lang}.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=240&generator=search&gsrlimit=1&gsrsearch={}", url_encode(&format!("{name} actor")));
+            if let Ok(v) = http_json(&search, ua, 15).await { if let Some(t) = wiki_thumb(&v) { photo = t; break 'langs; } }
+        }
+    }
+    state.api_cache.lock().unwrap().insert(key, (std::time::Instant::now(), serde_json::Value::String(photo.clone())));
+    Ok(photo)
+}
+
+// ---------- datos deportivos en vivo (ESPN, API pública) ----------
+
+/// host: "site" (site.api.espn.com) | "web" (site.web.api.espn.com). Caché de 45 s.
+#[tauri::command]
+async fn espn(app: AppHandle, host: String, path: String, query: String) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    if !path.starts_with("apis/") || path.contains("..") || !path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        return Err("Ruta ESPN inválida".into());
+    }
+    if !query.chars().all(|c| c.is_ascii_alphanumeric() || "=&._-,".contains(c)) { return Err("Consulta inválida".into()); }
+    let base = if host == "web" { "https://site.web.api.espn.com" } else { "https://site.api.espn.com" };
+    let key = format!("espn:{base}/{path}?{query}");
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get(&key) {
+        if t.elapsed() < Duration::from_secs(45) { return Ok(v.clone()); }
+    }
+    let url = format!("{base}/{path}{}", if query.is_empty() { String::new() } else { format!("?{query}") });
+    let v = http_json(&url, "Mozilla/5.0", 20).await?;
+    state.api_cache.lock().unwrap().insert(key, (std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
+// ---------- comandos ----------
+
+#[tauri::command]
+fn get_status(state: State<'_, AppState>) -> Status {
+    let store = state.store.lock().unwrap();
+    Status {
+        config: state.config.lock().unwrap().clone(),
+        channels: store.channels.iter().filter(|c| c.kind == "live").count(),
+        vod: store.channels.iter().filter(|c| c.kind != "live").count(),
+        epg_channels: store.programmes.len(),
+        linked: store.linked,
+        last_update: store.last_update.clone(),
+        error: store.error.clone(),
+        loading: state.loading.load(Ordering::SeqCst),
+        ffmpeg: find_ffmpeg().map(|p| p.to_string_lossy().to_string()),
+        players: installed_players(),
+        port: state.port,
+    }
+}
+
+#[tauri::command]
+async fn set_config(app: AppHandle, config: Config) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let mut cfg = state.config.lock().unwrap();
+        cfg.m3u_url = config.m3u_url.trim().to_string();
+        cfg.epg_url = config.epg_url.trim().to_string();
+        cfg.refresh_minutes = config.refresh_minutes.max(15);
+        cfg.user_agent = config.user_agent.trim().to_string();
+        cfg.tmdb_key = config.tmdb_key.trim().to_string();
+        *state.server_ua.lock().unwrap() = cfg.user_agent.clone();
+        state.api_cache.lock().unwrap().clear();
+        if let Some(dir) = state.config_path.parent() { let _ = std::fs::create_dir_all(dir); }
+        std::fs::write(&state.config_path, serde_json::to_string_pretty(&*cfg).unwrap()).map_err(|e| e.to_string())?;
+    }
+    do_reload(app).await
+}
+
+#[tauri::command]
+async fn reload(app: AppHandle) -> Result<(), String> {
+    do_reload(app).await
+}
+
+#[tauri::command]
+fn get_groups(state: State<'_, AppState>) -> Vec<GroupCount> {
+    get_facets(state).groups
+}
+
+fn count_by<'a>(it: impl Iterator<Item = &'a str>, keep_order: bool) -> Vec<GroupCount> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for k in it {
+        if k.is_empty() { continue; }
+        let e = counts.entry(k).or_insert_with(|| { order.push(k); 0 });
+        *e += 1;
+    }
+    let mut v: Vec<GroupCount> = order.into_iter().map(|name| GroupCount { name: name.to_string(), count: counts[name], icon: String::new() }).collect();
+    if !keep_order { v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name))); }
+    v
+}
+
+/// Conteos para la barra de filtros (solo canales en directo), respetando los demás filtros activos.
+#[tauri::command]
+fn get_facets_filtered(state: State<'_, AppState>, filter: Filter) -> Facets {
+    let store = state.store.lock().unwrap();
+    let live: Vec<&Channel> = store.channels.iter().filter(|c| c.kind == "live").collect();
+    let f = |skip: &str| {
+        let mut ff = filter.clone();
+        match skip { "group" => ff.group.clear(), "country" => ff.country.clear(), "sport" => ff.sport.clear(), _ => ff.network.clear() }
+        ff
+    };
+    let (fg, fc, fs, fn_) = (f("group"), f("country"), f("sport"), f("network"));
+    let fv = fav_ids(&state, &filter.list);
+    let fv = fv.as_ref();
+    let mut sports = count_by(live.iter().filter(|c| fs.pass(c, fv)).map(|c| c.sport.as_str()), false);
+    let total_sport: usize = live.iter().filter(|c| fs.pass(c, fv) && !c.sport.is_empty()).count();
+    if total_sport > 0 { sports.insert(0, GroupCount { name: "Deportes".into(), count: total_sport, icon: String::new() }); sports.dedup_by(|a, b| a.name == b.name); }
+    let mut networks = count_by(live.iter().filter(|c| fn_.pass(c, fv)).map(|c| c.network.as_str()), false);
+    let mut groups = count_by(live.iter().filter(|c| fg.pass(c, fv)).map(|c| c.group.as_str()), true);
+    // icono: logo del primer canal con logo de esa cadena / grupo
+    for g in networks.iter_mut() { g.icon = live.iter().find(|c| c.network == g.name && !c.logo.is_empty()).map(|c| c.logo.clone()).unwrap_or_default(); }
+    for g in groups.iter_mut() { g.icon = live.iter().find(|c| c.group == g.name && !c.logo.is_empty()).map(|c| c.logo.clone()).unwrap_or_default(); }
+    let lists = state.favs.lock().unwrap().iter().map(|l| ListCount { id: l.id.clone(), name: l.name.clone(), count: l.items.len() }).collect();
+    Facets {
+        lists,
+        countries: count_by(live.iter().filter(|c| fc.pass(c, fv)).map(|c| c.country.as_str()), false),
+        sports, networks, groups,
+    }
+}
+
+fn get_facets(state: State<'_, AppState>) -> Facets {
+    get_facets_filtered(state, Filter::default())
+}
+
+/// mode: "now" (busca en lo que se emite ahora + nombre de canal) | "channel" (solo nombre/grupo)
+#[tauri::command]
+fn search_now(state: State<'_, AppState>, q: String, mode: String, filter: Filter, only_epg: bool, limit: usize) -> Vec<ChannelView> {
+    let store = state.store.lock().unwrap();
+    let t = now_ms();
+    let q = fold(q.trim());
+    let fv = fav_ids(&state, &filter.list);
+    let mut out = Vec::new();
+    for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
+        let v = view(&store, ch, t);
+        if only_epg && !v.has_epg { continue; }
+        if !q.is_empty() {
+            let hit = if mode == "channel" {
+                contains_any(&q, &[&ch.name, &ch.tvg_name, &ch.group])
+            } else {
+                let n = v.now.as_ref();
+                contains_any(&q, &[
+                    n.map(|p| p.title.as_str()).unwrap_or(""),
+                    n.map(|p| p.subtitle.as_str()).unwrap_or(""),
+                    n.map(|p| p.desc.as_str()).unwrap_or(""),
+                    n.map(|p| p.category.as_str()).unwrap_or(""),
+                    &ch.name,
+                ])
+            };
+            if !hit { continue; }
+        }
+        out.push(v);
+        if out.len() >= limit.max(1) { break; }
+    }
+    out
+}
+
+/// programas que coinciden con q en las próximas `hours` horas
+#[tauri::command]
+fn search_later(state: State<'_, AppState>, q: String, filter: Filter, hours: i64, limit: usize) -> Vec<LaterItem> {
+    let store = state.store.lock().unwrap();
+    let t = now_ms();
+    let horizon = t + hours.max(1) * 3600 * 1000;
+    let q = fold(q.trim());
+    let fv = fav_ids(&state, &filter.list);
+    let mut out = Vec::new();
+    for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
+        let Some(list) = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id)) else { continue };
+        for p in list {
+            if p.stop <= t || p.start > horizon { continue; }
+            if !q.is_empty() && !contains_any(&q, &[&p.title, &p.subtitle, &p.desc, &p.category]) { continue; }
+            out.push(LaterItem { channel: view(&store, ch, t), programme: p.clone(), live: p.start <= t });
+        }
+    }
+    out.sort_by_key(|i| i.programme.start);
+    out.truncate(limit.max(1));
+    out
+}
+
+#[tauri::command]
+fn get_channel(state: State<'_, AppState>, key: usize) -> Result<ChannelDetail, String> {
+    let store = state.store.lock().unwrap();
+    let ch = store.channels.get(key).ok_or("Canal no encontrado")?;
+    let t = now_ms();
+    let schedule = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id))
+        .map(|l| l.iter().filter(|p| p.stop > t - 3600 * 1000 && p.start < t + 24 * 3600 * 1000).cloned().collect())
+        .unwrap_or_default();
+    Ok(ChannelDetail { view: view(&store, ch, t), schedule })
+}
+
+#[tauri::command]
+fn categories_now(state: State<'_, AppState>, filter: Filter) -> Vec<GroupCount> {
+    // categorías de lo que se emite ahora mismo, para los chips de búsqueda rápida
+    let store = state.store.lock().unwrap();
+    let t = now_ms();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let fv = fav_ids(&state, &filter.list);
+    for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
+        let Some(id) = ch.epg_id.as_deref() else { continue };
+        if !seen.insert(id) { continue; }
+        if let (Some(p), _) = now_and_next(store.programmes.get(id), t) {
+            for c in p.category.split(',').map(|c| c.trim()).filter(|c| !c.is_empty()) {
+                *counts.entry(c.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut v: Vec<GroupCount> = counts.into_iter().map(|(name, count)| GroupCount { name, count, icon: String::new() }).collect();
+    v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+    v.truncate(12);
+    v
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridRow {
+    pub key: usize,
+    pub name: String,
+    pub group: String,
+    pub logo: String,
+    pub url: String,
+    pub has_epg: bool,
+    pub programmes: Vec<Programme>,
+}
+
+/// Parrilla: canales en directo con sus programas dentro de la ventana [from, to] (ms epoch).
+#[tauri::command]
+fn get_grid(state: State<'_, AppState>, q: String, filter: Filter, only_epg: bool, from: i64, to: i64) -> Vec<GridRow> {
+    let store = state.store.lock().unwrap();
+    let q = fold(q.trim());
+    let fv = fav_ids(&state, &filter.list);
+    let mut out = Vec::new();
+    for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
+        if !q.is_empty() && !contains_any(&q, &[&ch.name, &ch.tvg_name, &ch.group]) { continue; }
+        let list = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id));
+        if only_epg && list.is_none() { continue; }
+        let programmes = list
+            .map(|l| l.iter().filter(|p| p.stop > from && p.start < to).cloned().collect())
+            .unwrap_or_default();
+        out.push(GridRow { key: ch.key, name: ch.name.clone(), group: ch.group.clone(), logo: ch.logo.clone(), url: ch.url.clone(), has_epg: list.is_some(), programmes });
+    }
+    out
+}
+
+/// Lanza ffmpeg remuxeando la URL a HLS fMP4 en `dir`. Devuelve el proceso y un buffer con su stderr.
+fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod: bool) -> Result<(Child, std::sync::Arc<Mutex<String>>), String> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // /bin/sh lanza ffmpeg en su propio grupo de procesos y lo mata si la app (pid) desaparece,
+    // así nunca quedan ffmpeg huérfanos ocupando conexiones del proveedor.
+    const WATCHDOG: &str = r#"app=$1; shift; "$@" & p=$!; while kill -0 "$app" 2>/dev/null && kill -0 "$p" 2>/dev/null; do sleep 1; done; kill "$p" 2>/dev/null; wait "$p""#;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(WATCHDOG).arg("sh").arg(std::process::id().to_string()).arg(ffmpeg);
+    cmd.process_group(0);
+    cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
+              "-user_agent", if ua.is_empty() { "Mozilla/5.0" } else { ua },
+              "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+              "-fflags", "+genpts+discardcorrupt",
+              "-i", url,
+              "-sn", "-dn",
+              "-c:v", "copy"]);
+    if hvc1 { cmd.args(["-tag:v", "hvc1"]); }
+    cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", "160k", "-f", "hls", "-hls_time", "4",
+              "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]);
+    if vod {
+        // película/episodio: se conservan todos los segmentos para poder retroceder y avanzar
+        cmd.args(["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "independent_segments"]);
+    } else {
+        cmd.args(["-hls_list_size", "10", "-hls_flags", "delete_segments+independent_segments"]);
+    }
+    cmd.args(["-hls_segment_filename"])
+       .arg(dir.join("seg%05d.m4s"))
+       .arg(dir.join("stream.m3u8"))
+       .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("No se pudo iniciar ffmpeg: {e}"))?;
+    let log = std::sync::Arc::new(Mutex::new(String::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let log2 = log.clone();
+        let log_path = dir.join("ffmpeg.log");
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let mut file = std::fs::File::create(&log_path).ok();
+            for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(f) = file.as_mut() { let _ = writeln!(f, "{line}"); }
+                let mut l = log2.lock().unwrap();
+                l.push_str(&line); l.push('\n');
+                if l.len() > 20_000 { let cut = l.len() - 10_000; l.drain(..cut); }
+            }
+        });
+    }
+    Ok((child, log))
+}
+
+fn friendly_ffmpeg_error(log: &str) -> String {
+    let last = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg terminó sin producir vídeo").trim().to_string();
+    if log.contains("403") {
+        return "El proveedor rechazó la conexión (403). Suele ocurrir cuando otra app (por ejemplo IPTV Expert) está reproduciendo a la vez y el proveedor limita las conexiones simultáneas, o justo después de cerrar un canal. Cierra el otro reproductor, espera unos segundos y vuelve a intentarlo. Si persiste, cambia el User-Agent en ⚙︎ (algunos proveedores solo aceptan reproductores conocidos).".into();
+    }
+    if log.contains("401") { return "El proveedor devolvió 401: revisa usuario y contraseña en ⚙︎.".into(); }
+    if log.contains("404") { return "El proveedor devolvió 404: este canal no está disponible ahora mismo.".into(); }
+    format!("No se pudo abrir el stream: {last}")
+}
+
+/// Prepara el stream para el webview. HLS (.m3u8) se entrega directo; lo demás se remuxea
+/// con ffmpeg a HLS local (vídeo copiado, audio a AAC) y se sirve desde 127.0.0.1.
+/// Usa UNA sola conexión al proveedor: el códec se detecta leyendo la salida de ffmpeg y,
+/// si es HEVC sin la etiqueta hvc1 que WebKit necesita, se relanza etiquetado.
+#[tauri::command]
+async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result<StreamInfo, String> {
+    let state = app.state::<AppState>();
+    stop_player(&state);
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("La URL del canal no es http(s)".into());
+    }
+    let path_lc = url.split('?').next().unwrap_or("").to_lowercase();
+    let is_hls = path_lc.ends_with(".m3u8") || url.contains("output=m3u8") || url.contains("output=hls");
+    let vod = url.contains("/movie/") || url.contains("/series/");
+    // HLS y MP4 los reproduce WebKit directamente (el MP4 con saltos por rangos HTTP)
+    if (is_hls || path_lc.ends_with(".mp4")) && !force_ffmpeg {
+        return Ok(StreamInfo { url, mode: "direct".into() });
+    }
+    let ffmpeg = find_ffmpeg().ok_or("ffmpeg no está instalado. Instálalo con: brew install ffmpeg")?;
+    let dir = state.hls_dir.clone();
+    let playlist = dir.join("stream.m3u8");
+    // pista por nombre del canal: "(HEVC)", "H265"…
+    let mut hvc1 = {
+        let store = state.store.lock().unwrap();
+        store.channels.iter().find(|c| c.url == url)
+            .map(|c| { let n = fold(&format!("{} {}", c.name, c.tvg_name)); n.contains("hevc") || n.contains("h265") || n.contains("h.265") })
+            .unwrap_or(false)
+    };
+    let ua = state.config.lock().unwrap().user_agent.clone();
+    let mut retried_403 = false;
+    let mut attempts = 0;
+    'outer: loop {
+        attempts += 1;
+        if attempts > 3 { return Err("No se pudo abrir el stream tras varios intentos".into()); }
+        let (mut child, log) = spawn_ffmpeg(&ffmpeg, &url, &dir, hvc1, &ua, vod)?;
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(Some(_)) = child.try_wait() {
+                tokio::time::sleep(Duration::from_millis(150)).await; // que el hilo termine de volcar stderr
+                let text = log.lock().unwrap().clone();
+                if text.contains("403") && !retried_403 {
+                    retried_403 = true;
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    continue 'outer;
+                }
+                return Err(friendly_ffmpeg_error(&text));
+            }
+            let saw_hevc = !hvc1 && log.lock().unwrap().contains("Video: hevc");
+            if saw_hevc {
+                // relanzar con etiqueta hvc1 (una reconexión; esperar a que el proveedor libere la anterior)
+                kill_tree(&mut child);
+                hvc1 = true;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue 'outer;
+            }
+            if let Ok(txt) = std::fs::read_to_string(&playlist) {
+                if txt.contains(".m4s") { break; }
+            }
+            if started.elapsed() > Duration::from_secs(30) {
+                kill_tree(&mut child);
+                return Err("El stream no respondió a tiempo (30 s)".into());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        *state.player.lock().unwrap() = Some(child);
+        return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/stream.m3u8", state.port), mode: "ffmpeg".into() });
+    }
+}
+
+#[tauri::command]
+fn stop_stream(state: State<'_, AppState>) {
+    stop_player(&state);
+}
+
+#[tauri::command]
+fn open_external(url: String, app_name: String) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") { return Err("URL inválida".into()); }
+    let allowed = ["VLC", "IINA", "mpv", "QuickTime Player"];
+    let app_name = if allowed.contains(&app_name.as_str()) { app_name } else { "VLC".to_string() };
+    Command::new("open").args(["-a", &app_name, &url]).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- arranque ----------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir());
+            let config_path = config_dir.join("config.json");
+            let config: Config = std::fs::read_to_string(&config_path).ok()
+                .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let favs_path = config_dir.join("favorites.json");
+            let mut favs: Vec<FavList> = std::fs::read_to_string(&favs_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            if favs.is_empty() { favs.push(FavList { id: "favoritos".into(), name: "Favoritos".into(), items: Vec::new() }); }
+            kill_stale_ffmpeg();
+            let hls_dir = std::env::temp_dir().join("guia-iptv-hls");
+            let _ = std::fs::create_dir_all(&hls_dir);
+            let img_dir = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("images");
+            let _ = std::fs::create_dir_all(&img_dir);
+            let server_ua = std::sync::Arc::new(Mutex::new(config.user_agent.clone()));
+            let port = start_hls_server(hls_dir.clone(), img_dir, server_ua.clone());
+            let refresh = config.refresh_minutes.max(15);
+            app.manage(AppState {
+                store: Mutex::new(Store::default()),
+                config: Mutex::new(config),
+                loading: AtomicBool::new(false),
+                player: Mutex::new(None),
+                hls_dir, port, config_path,
+                api_cache: Mutex::new(HashMap::new()),
+                favs: Mutex::new(favs),
+                favs_path,
+                server_ua,
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = do_reload(handle.clone()).await;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(refresh * 60)).await;
+                    let _ = do_reload(handle.clone()).await;
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_status, set_config, reload, get_groups, search_now, search_later,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external,
+            vod_categories, vod_list, vod_info, vod_url, tmdb,
+            fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn
+        ])
+        .build(tauri::generate_context!())
+        .expect("error al iniciar Guía IPTV")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                stop_player(&app.state::<AppState>());
+            }
+        });
+}

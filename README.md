@@ -1,0 +1,78 @@
+# Guía IPTV
+
+App de escritorio para macOS (Tauri 2 + React + shadcn/ui) para ver tus canales IPTV **dentro de la app**
+y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de canal.
+
+- Lee tu lista M3U y tu guía EPG (XMLTV, `.xml` o `.xml.gz`) directamente del proveedor.
+- Búsqueda sin tildes ni mayúsculas: "futbol" encuentra "Fútbol".
+- Pestaña **Parrilla**: canales a la izquierda y programas por horas a la derecha, con línea roja de "ahora",
+  navegación por días y clic en un canal o programa para reproducirlo.
+- Pestañas **Ahora** (lo que se emite en este momento, con descripción, progreso y lo que viene después),
+  **Próximas 24 h** (en qué canal y a qué hora empieza algo) y **Canales**.
+- Chips con las categorías que se emiten ahora mismo (Deportes, Noticias, Cine…) para filtrar de un clic.
+- **Tipos** (barra lateral): filtra los canales en directo por deporte (fútbol, béisbol, básquet, motor…),
+  por cadena deportiva (ESPN, DirecTV Sports, TNT Sports, DAZN, Movistar+…), por país y por grupo del proveedor.
+  La clasificación sale del nombre del canal y del grupo (`src-tauri/src/lib.rs`, tablas `SPORTS`, `NETWORKS`, `COUNTRIES`).
+- **Películas y Series** (listas Xtream): categorías, géneros, búsqueda, orden por recientes o valoración, ficha con
+  póster, sinopsis, reparto, dirección, temporadas y episodios, y títulos relacionados por reparto y género.
+  Con una clave gratuita de TMDB (⚙︎) se añaden fotos del reparto, títulos por actor y películas similares.
+- Listas Xtream con películas y series mezcladas: solo se muestran los canales en directo (`/live/`).
+- Reproductor integrado en un panel superior (vídeo + ahora/después) y modo pantalla completa con barra lateral de canales.
+- Reproductor integrado: los streams HLS se reproducen directo; los `.ts` se convierten al vuelo con ffmpeg
+  (vídeo sin recodificar, audio a AAC) y se sirven en local. Botones para abrir en VLC/IINA y copiar el enlace.
+- La lista y la guía se vuelven a descargar cada 3 horas y con el botón ↻.
+- Consume poca RAM: el backend es Rust y la interfaz corre en el WebKit del sistema (sin Chromium embebido).
+
+## Requisitos
+
+- Node.js 18+ y Rust (`brew install rustup && rustup toolchain install stable`).
+- `ffmpeg` para reproducir streams `.ts` dentro de la app: `brew install ffmpeg`.
+- Opcional: VLC o IINA como reproductores externos.
+
+## Desarrollo
+
+```bash
+npm install
+```
+
+```bash
+npm run tauri dev
+```
+
+## Probar la interfaz en un navegador (sin Tauri)
+
+```bash
+npm run dev:mock
+```
+
+Abre <http://localhost:1430>: la interfaz corre con datos simulados (`src/mock/`), útil para ajustes visuales rápidos.
+
+## Compilar la app (.app y .dmg en `src-tauri/target/release/bundle`)
+
+```bash
+npm run tauri build
+```
+
+## Configurar las fuentes
+
+La primera vez pulsa ⚙︎ y pega la URL de tu lista M3U y la de tu EPG. Si tu proveedor te dio servidor,
+usuario y contraseña (Xtream Codes), usa el bloque desplegable y se generan las dos URLs:
+
+- Lista: `http://servidor/get.php?username=U&password=P&type=m3u_plus&output=ts`
+- Guía: `http://servidor/xmltv.php?username=U&password=P`
+
+La configuración se guarda en `~/Library/Application Support/com.royvillasana.guiaiptv/config.json`
+(contiene tus credenciales; no lo compartas).
+
+## Cómo se cruzan canal y guía
+
+1. Por `tvg-id` de la M3U contra el `id` del canal en el XMLTV.
+2. Si no cuadra, por nombre normalizado (ignora HD, FHD, 4K…).
+3. Los canales sin guía se marcan como tal; el interruptor "Solo con guía" los oculta.
+   Si tu EPG no cubre muchos canales, prueba una EPG pública (por ejemplo [iptv-org/epg](https://github.com/iptv-org/epg)).
+
+## Estructura
+
+- `src-tauri/src/lib.rs`: descarga, parseo M3U/XMLTV, cruce, búsqueda, servidor HLS local y control de ffmpeg.
+- `src/App.tsx`: pantalla principal; `src/components/PlayerDialog.tsx`: reproductor; `src/components/SettingsDialog.tsx`: fuentes.
+- `prototipo-web/`: la primera versión web (Node, sin Tauri). Sirve para probar con `ejemplo/` sin credenciales.
