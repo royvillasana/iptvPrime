@@ -206,6 +206,23 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
 
   // ---- modo cine: ventana a pantalla completa + barra lateral ----
   useEffect(() => { getCurrentWindow().setFullscreen(theater).catch(() => {}); }, [theater]);
+  // El botón de pantalla completa nativo de WebKit no se puede ocultar (ni CSS ni controlsList): si el vídeo entra en
+  // esa pantalla completa, se vuelve a modo inline al instante y se activa el modo cine de la app (con panel de canales).
+  useEffect(() => {
+    const v = videoRef.current; if (!v) return;
+    type PM = HTMLVideoElement & { webkitPresentationMode?: string; webkitSetPresentationMode?: (m: string) => void };
+    const onMode = () => {
+      const pv = v as PM;
+      if (pv.webkitPresentationMode === "fullscreen") { pv.webkitSetPresentationMode?.("inline"); setTheater(true); }
+    };
+    const onBegin = () => {
+      const d = document as Document & { webkitExitFullscreen?: () => void };
+      d.webkitExitFullscreen?.(); setTheater(true);
+    };
+    v.addEventListener("webkitpresentationmodechanged", onMode);
+    v.addEventListener("webkitbeginfullscreen", onBegin);
+    return () => { v.removeEventListener("webkitpresentationmodechanged", onMode); v.removeEventListener("webkitbeginfullscreen", onBegin); };
+  }, [item]);
   useEffect(() => { if (theater) pokeOsd(); return () => window.clearTimeout(osdTimer.current); }, [theater, srcUrl, pokeOsd]);
   useEffect(() => {
     if (!theater) return;
