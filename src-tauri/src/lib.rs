@@ -1215,6 +1215,10 @@ async fn set_config(app: AppHandle, config: Config) -> Result<(), String> {
         cfg.refresh_minutes = config.refresh_minutes.max(15);
         cfg.user_agent = config.user_agent.trim().to_string();
         cfg.tmdb_key = config.tmdb_key.trim().to_string();
+        cfg.os_key = config.os_key.trim().to_string();
+        cfg.os_user = config.os_user.trim().to_string();
+        cfg.os_pass = config.os_pass.clone();
+        cfg.subdl_key = config.subdl_key.trim().to_string();
         *state.server_ua.lock().unwrap() = cfg.user_agent.clone();
         state.api_cache.lock().unwrap().clear();
         if let Some(dir) = state.config_path.parent() { let _ = std::fs::create_dir_all(dir); }
