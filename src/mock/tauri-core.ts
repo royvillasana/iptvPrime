@@ -32,6 +32,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   vod_info: (a) => a.kind === "series"
     ? { info: { plot: "Trama", genre: "Drama", cast: "Actor Uno, Actriz Dos" }, episodes: { "1": [{ id: "1", episode_num: "1", title: "Serie - S01E01 - Piloto", container_extension: "mkv", season: "1", info: {} }] } }
     : { info: { plot: "Trama de la película", genre: "Acción / Drama", cast: "Actor Uno, Actriz Dos", director: "Director", releasedate: "2023-01-01", duration: "01:40:00" }, movie_data: {} },
+  fetch_subs: () => ({ subs: [], note: "sin OpenSubtitles ni SubDL configurados en ⚙︎" }),
   vod_meta_progress: () => ({ done: 120, total: 300, running: true }),
   vod_url: (a) => `http://ejemplo.local/${a.kind}/u/p/${a.id}.${a.ext}`,
   person_photo: () => "",

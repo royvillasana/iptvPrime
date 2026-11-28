@@ -60,6 +60,7 @@ export const api = {
   vodCategories: (kind: VodKind) => invoke<{ category_id: string; category_name: string }[]>("vod_categories", { kind }),
   vodList: (kind: VodKind) => invoke<Record<string, unknown>[]>("vod_list", { kind }),
   vodMetaProgress: () => invoke<{ done: number; total: number; running: boolean }>("vod_meta_progress"),
+  fetchSubs: (sub: SubHint, skip = 0) => invoke<{ subs: { label: string; lang: string; url: string }[]; note: string }>("fetch_subs", { sub, skip }),
   vodInfo: (kind: VodKind, id: string) => invoke<Record<string, unknown>>("vod_info", { kind, id }),
   vodUrl: (kind: VodKind, id: string, ext: string) => invoke<string>("vod_url", { kind, id, ext }),
   favLists: () => invoke<FavList[]>("fav_lists"),

@@ -22,7 +22,27 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const [tracks, setTracks] = useState<{ audios: number; subs: number } | null>(null);
   const [srcUrl, setSrcUrl] = useState("");   // fuente en reproducción (puede ser otra versión/idioma del mismo título)
   const [srcLang, setSrcLang] = useState("");  // idioma del audio de esa fuente ("es", "en"…)
-  const [extSubs, setExtSubs] = useState<{ label: string; lang: string; url: string }[]>([]);  // <track> en modo directo
+  const [extSubs, setExtSubs] = useState<{ label: string; lang: string; url: string }[]>([]);  // subtítulos externos como <track>
+  const [subsLoading, setSubsLoading] = useState(false);
+  const [subsNote, setSubsNote] = useState("");
+  const [subsSkip, setSubsSkip] = useState(0);        // nº de candidato de subtítulo externo en uso
+  const [baseOffset, setBaseOffset] = useState(0);    // −inicio cuando ffmpeg arrancó a mitad (los <track> van en tiempo absoluto)
+  const subsReq = useRef(0);
+  const curHint = useRef<{ sub: NonNullable<PlayItem["sub"]>; lang: string } | null>(null);
+
+  // buscar subtítulos externos sin bloquear el vídeo; `skip` prueba otro candidato (otro cronometraje)
+  const loadSubs = useCallback(async (skip: number) => {
+    const h = curHint.current; if (!h) return;
+    const id = ++subsReq.current;
+    setSubsLoading(true); setSubsNote("");
+    try {
+      const r = await api.fetchSubs({ ...h.sub, lang: h.lang }, skip);
+      if (id !== subsReq.current) return;
+      setExtSubs(r.subs); setSubsNote(r.subs.length ? "" : r.note || "sin subtítulos en español para este título");
+    } catch (e) { if (id === subsReq.current) setSubsNote(String(e)); }
+    finally { if (id === subsReq.current) setSubsLoading(false); }
+  }, []);
+  const otherSub = useCallback(() => { const n = subsSkip + 1; setSubsSkip(n); loadSubs(n); }, [subsSkip, loadSubs]);
   const itemRef = useRef<PlayItem | null>(null);
   itemRef.current = item;
   const [busy, setBusy] = useState(false);
@@ -80,8 +100,11 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
       const info = await api.startStream(url, forceFfmpeg, start, sub);
       if (info.mode === "ffmpeg") triedFfmpeg.current = true;
       setTracks({ audios: info.audios, subs: info.subs });
-      setExtSubs(info.mode === "direct" ? info.extSubs ?? [] : []);
-      if (info.note && lang && lang !== "es") setMsg(`Sin subtítulos: ${info.note}`);
+      setBaseOffset(info.mode === "ffmpeg" ? -start : 0);
+      // subtítulos externos: solo VOD con identificador; se cargan después, sin retrasar el arranque
+      subsReq.current++; setExtSubs([]); setSubsNote(""); setSubsSkip(0);
+      curHint.current = sub ? { sub, lang } : null;
+      if (sub) loadSubs(0);
       // reproducción directa: saltar al punto pedido; con ffmpeg el stream ya empieza ahí
       if (start > 0 && info.mode === "direct") v.addEventListener("loadedmetadata", () => { v.currentTime = start; }, { once: true });
       if (v.canPlayType("application/vnd.apple.mpegurl")) {
@@ -92,7 +115,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
         h.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) onError(url); });
       }
       await v.play().catch(() => {});
-      if (!(info.note && lang && lang !== "es")) setMsg(info.mode === "ffmpeg" ? (it?.kind === "vod" ? "Vía ffmpeg" : "En directo vía ffmpeg") : (it?.kind === "vod" ? "Reproducción directa" : "En directo"));
+      setMsg(info.mode === "ffmpeg" ? (it?.kind === "vod" ? "Vía ffmpeg" : "En directo vía ffmpeg") : (it?.kind === "vod" ? "Reproducción directa" : "En directo"));
     } catch (e) {
       setMsg(String(e));
     } finally {
@@ -186,8 +209,10 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
           {d.next.desc && <p className="line-clamp-2 text-xs text-muted-foreground">{d.next.desc}</p>}
         </div>
       )}
-      {tracks && (tracks.audios > 1 || tracks.subs > 0 || (item.alts?.length ?? 0) > 1) && (
-        <TrackMenu videoRef={videoRef} expect={tracks} alts={item.alts} currentUrl={srcUrl} onSwitch={switchSource} autoSub={srcLang && srcLang !== "es" ? "es" : null} />
+      {tracks && (tracks.audios > 1 || tracks.subs > 0 || (item.alts?.length ?? 0) > 1 || item.kind === "vod") && (
+        <TrackMenu videoRef={videoRef} expect={{ audios: tracks.audios, subs: tracks.subs + extSubs.length }} alts={item.alts} currentUrl={srcUrl} onSwitch={switchSource}
+          autoSub={srcLang && srcLang !== "es" ? "es" : null} autoAudio={srcLang || "es"} baseOffset={baseOffset} subsLoading={subsLoading} subsNote={subsNote}
+          onOtherSub={item.kind === "vod" && item.sub ? otherSub : undefined} />
       )}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {players.map((p) => (

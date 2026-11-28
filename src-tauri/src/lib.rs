@@ -181,6 +181,8 @@ pub struct AppState {
     meta_running: AtomicBool,
     meta_progress: Mutex<(usize, usize)>,
     meta_queue: Mutex<Vec<(String, Vec<String>)>>,
+    /// resultado de ffprobe por URL (VOD): cambiar de versión/idioma no vuelve a sondear
+    probe_cache: Mutex<HashMap<String, Probe>>,
 }
 
 // ---------- utilidades ----------
@@ -716,11 +718,13 @@ fn serve_vod(req: tiny_http::Request, hex: &str, ua: &str) {
     let mut r = client.get(&url);
     if let Some(rg) = &range { r = r.header("Range", rg); }
     let res = match r.send() { Ok(r) => r, Err(_) => { let _ = req.respond(tiny_http::Response::from_string("no disponible").with_status_code(502)); return; } };
-    let status = res.status().as_u16();
-    if status != 200 && status != 206 { let _ = req.respond(tiny_http::Response::from_string("no disponible").with_status_code(status)); return; }
+    let up_status = res.status().as_u16();
+    if up_status != 200 && up_status != 206 { let _ = req.respond(tiny_http::Response::from_string("no disponible").with_status_code(up_status)); return; }
     let len = res.content_length().map(|l| l as usize);
     let mut headers = vec![h("Content-Type", "video/mp4"), h("Accept-Ranges", "bytes"), h("Access-Control-Allow-Origin", "*"), h("Cache-Control", "no-store")];
-    if let Some(cr) = res.headers().get("Content-Range").and_then(|v| v.to_str().ok()) { headers.push(h("Content-Range", cr)); }
+    // el proveedor contesta 206 incluso sin Range: al reproductor solo se le devuelve 206 si él pidió un rango
+    let status = if range.is_some() && up_status == 206 { 206 } else { 200 };
+    if status == 206 { if let Some(cr) = res.headers().get("Content-Range").and_then(|v| v.to_str().ok()) { headers.push(h("Content-Range", cr)); } }
     let resp = tiny_http::Response::new(tiny_http::StatusCode(status), headers, res, len, None);
     let _ = req.respond(resp);
 }
@@ -756,7 +760,7 @@ fn serve_image(req: tiny_http::Request, hex: &str, img_dir: &Path, ua: &str) {
         .with_header(h("Cache-Control", "public, max-age=604800")));
 }
 
-fn start_hls_server(dir: PathBuf, img_dir: PathBuf, ua: std::sync::Arc<Mutex<String>>) -> u16 {
+fn start_hls_server(dir: PathBuf, img_dir: PathBuf, subs_dir: PathBuf, ua: std::sync::Arc<Mutex<String>>) -> u16 {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("no se pudo abrir el servidor HLS local");
     let port = match server.server_addr() {
         tiny_http::ListenAddr::IP(a) => a.port(),
@@ -768,6 +772,16 @@ fn start_hls_server(dir: PathBuf, img_dir: PathBuf, ua: std::sync::Arc<Mutex<Str
             if let Some(hex) = path.strip_prefix("img/") {
                 let (hex, img_dir, ua) = (hex.to_string(), img_dir.clone(), ua.lock().unwrap().clone());
                 std::thread::spawn(move || serve_image(req, &hex, &img_dir, &ua));
+                continue;
+            }
+            if let Some(name) = path.strip_prefix("subs/") {
+                let h = |k: &str, v: &str| tiny_http::Header::from_bytes(k, v).unwrap();
+                let ok = !name.is_empty() && !name.contains("..") && !name.contains('/') && name.ends_with(".vtt");
+                let data = if ok { std::fs::read(subs_dir.join(name)).ok() } else { None };
+                let _ = match data {
+                    Some(d) => req.respond(tiny_http::Response::from_data(d).with_header(h("Content-Type", "text/vtt; charset=utf-8")).with_header(h("Access-Control-Allow-Origin", "*")).with_header(h("Cache-Control", "no-cache"))),
+                    None => req.respond(tiny_http::Response::from_string("no encontrado").with_status_code(404)),
+                };
                 continue;
             }
             if let Some(hex) = path.strip_prefix("vod/") {
@@ -1476,12 +1490,14 @@ fn track_lang(t: &Track) -> String { t.lang.trim().to_lowercase() }
 /// Escribe la lista maestra HLS con las pistas de audio alternativas y los subtítulos WebVTT.
 fn write_master(dir: &Path, probe: &Probe, ext: &[ExtSub], start: f64) -> std::io::Result<()> {
     let mut m = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
+    // audio predeterminado: la primera pista en español si la hay; si no, la primera del archivo
+    let default_idx = probe.audio.iter().position(|a| matches!(track_lang(a).as_str(), "spa" | "es" | "esp")).unwrap_or(0);
     for (i, a) in probe.audio.iter().enumerate() {
         let lang = track_lang(a);
-        m.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"{}\",{}DEFAULT={},AUTOSELECT=YES,URI=\"stream_a{}.m3u8\"\n",
+        m.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"{}\",{}DEFAULT={},AUTOSELECT={},URI=\"stream_a{}.m3u8\"\n",
             track_name(a, &format!("Audio {}", i + 1)),
             if lang.is_empty() { String::new() } else { format!("LANGUAGE=\"{lang}\",") },
-            if i == 0 { "YES" } else { "NO" }, a.idx));
+            if i == default_idx { "YES" } else { "NO" }, if i == default_idx { "YES" } else { "NO" }, a.idx));
     }
     let subs: Vec<&Track> = probe.subs.iter().filter(|s| is_text_sub(&s.codec)).collect();
     for (i, s) in subs.iter().enumerate() {
@@ -1584,7 +1600,7 @@ async fn os_search(cfg: &Config, h: &SubHint, langs: &str) -> Result<Vec<(String
     let res = client.get(format!("{OS_API}/subtitles")).query(&q).header("Api-Key", &cfg.os_key).send().await.map_err(|e| e.to_string())?;
     if !res.status().is_success() { return Err(format!("OpenSubtitles HTTP {}", res.status().as_u16())); }
     let v: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    let mut best: HashMap<String, (i64, String, i64)> = HashMap::new(); // lang → (file_id, release, score)
+    let mut all: Vec<(String, i64, String, i64)> = Vec::new(); // (lang, file_id, release, score)
     for d in v["data"].as_array().cloned().unwrap_or_default() {
         let a = &d["attributes"];
         let lang = json_str(&a["language"]).to_lowercase();
@@ -1595,9 +1611,10 @@ async fn os_search(cfg: &Config, h: &SubHint, langs: &str) -> Result<Vec<(String
         if a["ai_translated"].as_bool().unwrap_or(false) || a["machine_translated"].as_bool().unwrap_or(false) { score -= 10_000; }
         let release = json_str(&a["release"]);
         if lang == "es" && looks_latino(&release) { score += 300; }
-        match best.get(&lang) { Some((_, _, s)) if *s >= score => {}, _ => { best.insert(lang, (file_id, release, score)); } }
+        all.push((lang, file_id, release, score));
     }
-    Ok(best.into_iter().map(|(l, (f, r, _))| (l, f, r)).collect())
+    all.sort_by(|a, b| b.3.cmp(&a.3));
+    Ok(all.into_iter().map(|(l, f, r, _)| (l, f, r)).collect())
 }
 
 async fn os_download(cfg: &Config, file_id: i64) -> Result<String, String> {
@@ -1654,8 +1671,27 @@ async fn subdl_download(url: &str) -> Result<String, String> {
     }).await.map_err(|e| e.to_string())?
 }
 
-/// Busca subtítulos en español para el título (latino primero): caché en disco, OpenSubtitles y después SubDL.
-async fn fetch_external_subs(cfg: &Config, h: &SubHint, cache: &Path) -> (Vec<ExtSub>, String) {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubsResult { pub subs: Vec<ExtSubUrl>, pub note: String }
+
+/// Subtítulos externos en español para un título (se llama tras arrancar el vídeo, no antes).
+/// `skip` > 0 descarta los primeros candidatos para probar otro cronometraje.
+#[tauri::command]
+async fn fetch_subs(app: AppHandle, sub: SubHint, skip: Option<u32>) -> Result<SubsResult, String> {
+    let state = app.state::<AppState>();
+    if sub.tmdb_id.is_empty() || sub.tmdb_id == "0" { return Ok(SubsResult { subs: vec![], note: "este título no tiene identificador TMDB".into() }); }
+    let cfg = state.config.lock().unwrap().clone();
+    let cache = state.config_path.parent().map(|d| d.join("subs")).unwrap_or_else(|| std::env::temp_dir().join("guia-iptv-subs"));
+    let skip = skip.unwrap_or(0);
+    let h = if skip > 0 { SubHint { tmdb_id: format!("{}~{}", sub.tmdb_id, skip), ..sub.clone() } } else { sub.clone() };
+    let (found, note) = fetch_external_subs_n(&cfg, &sub, &h, &cache, skip as usize).await;
+    let subs = found.into_iter().filter_map(|e| e.path.file_name().map(|f| ExtSubUrl { label: e.label, lang: e.lang, url: format!("http://127.0.0.1:{}/subs/{}", state.port, f.to_string_lossy()) })).collect();
+    Ok(SubsResult { subs, note })
+}
+
+/// `h` es el título real (para buscar); `key` decide el nombre en caché (incluye el nº de candidato); `skip` salta candidatos.
+async fn fetch_external_subs_n(cfg: &Config, h: &SubHint, key: &SubHint, cache: &Path, skip: usize) -> (Vec<ExtSub>, String) {
     let _ = std::fs::create_dir_all(cache);
     let mut out: Vec<ExtSub> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -1663,7 +1699,7 @@ async fn fetch_external_subs(cfg: &Config, h: &SubHint, cache: &Path) -> (Vec<Ex
     let label_of = |code: &str| if code == "ea" { "Español (Latino)" } else if code == "subdl-lat" { "Español (Latino · SubDL)" } else if code == "subdl" { "Español (SubDL)" } else { "Español" };
     // 1) caché
     for code in ["ea", "es", "subdl-lat", "subdl"] {
-        let p = cache.join(sub_cache_name(h, code));
+        let p = cache.join(sub_cache_name(key, code));
         if p.is_file() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); }
     }
     if out.iter().any(|s| s.label.contains("Latino")) { return (out, String::new()); }
@@ -1672,10 +1708,10 @@ async fn fetch_external_subs(cfg: &Config, h: &SubHint, cache: &Path) -> (Vec<Ex
         match os_search(cfg, h, "ea,es").await {
             Ok(found) => {
                 for code in ["ea", "es"] {
-                    if out.iter().any(|s| s.path.ends_with(sub_cache_name(h, code))) { continue; }
-                    if let Some((_, file_id, _)) = found.iter().find(|(l, _, _)| l == code) {
+                    if out.iter().any(|s| s.path.ends_with(sub_cache_name(key, code))) { continue; }
+                    if let Some((_, file_id, _)) = found.iter().filter(|(l, _, _)| l == code).nth(skip) {
                         match os_download(cfg, *file_id).await {
-                            Ok(text) => { let p = cache.join(sub_cache_name(h, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
+                            Ok(text) => { let p = cache.join(sub_cache_name(key, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
                             Err(e) => notes.push(e),
                         }
                     }
@@ -1690,11 +1726,11 @@ async fn fetch_external_subs(cfg: &Config, h: &SubHint, cache: &Path) -> (Vec<Ex
     if !cfg.subdl_key.is_empty() {
         match subdl_search(cfg, h).await {
             Ok(list) => {
-                if let Some((url, name)) = list.first() {
+                if let Some((url, name)) = list.get(skip) {
                     let code = if looks_latino(name) { "subdl-lat" } else { "subdl" };
-                    if !out.iter().any(|s| s.path.ends_with(sub_cache_name(h, code))) {
+                    if !out.iter().any(|s| s.path.ends_with(sub_cache_name(key, code))) {
                         match subdl_download(url).await {
-                            Ok(text) => { let p = cache.join(sub_cache_name(h, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
+                            Ok(text) => { let p = cache.join(sub_cache_name(key, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
                             Err(e) => notes.push(e),
                         }
                     }
@@ -1825,7 +1861,18 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
     let ffmpeg_opt = find_ffmpeg();
     // VOD: sondear pistas para ofrecer todos los audios y subtítulos; sin pistas extra, el MP4 va directo
     let probe = match (&ffmpeg_opt, vod) {
-        (Some(f), true) => { let (f, u, a) = (f.clone(), url.clone(), ua.clone()); tokio::task::spawn_blocking(move || probe_tracks(&f, &u, &a)).await.ok().flatten() }
+        (Some(f), true) => {
+            let cached = state.probe_cache.lock().unwrap().get(&url).cloned();
+            match cached {
+                Some(p) => Some(p),
+                None => {
+                    let (f, u, a) = (f.clone(), url.clone(), ua.clone());
+                    let p = tokio::task::spawn_blocking(move || probe_tracks(&f, &u, &a)).await.ok().flatten();
+                    if let Some(p) = &p { state.probe_cache.lock().unwrap().insert(url.clone(), p.clone()); }
+                    p
+                }
+            }
+        }
         _ => None,
     };
     let extra_tracks = probe.as_ref().map(|p| p.audio.len() > 1 || p.subs.iter().any(|s| is_text_sub(&s.codec))).unwrap_or(false);
@@ -1836,18 +1883,9 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
     }
     // subtítulos externos en español cuando el archivo no trae ninguno de texto en español
     // (siempre que se oiga en otro idioma, y también en español si faltan)
-    let mut ext: Vec<ExtSub> = Vec::new();
-    let mut note = String::new();
-    if let (Some(h), Some(p)) = (&sub, &probe) {
-        let has_es = p.subs.iter().any(|s| is_text_sub(&s.codec) && matches!(s.lang.to_lowercase().as_str(), "spa" | "es" | "esp"));
-        let need = h.lang != "es" || !has_es;
-        if need && !h.tmdb_id.is_empty() && h.tmdb_id != "0" {
-            let cfg = state.config.lock().unwrap().clone();
-            let cache = state.config_path.parent().map(|d| d.join("subs")).unwrap_or_else(|| std::env::temp_dir().join("guia-iptv-subs"));
-            let (e, n) = fetch_external_subs(&cfg, h, &cache).await;
-            ext = e; note = n;
-        }
-    }
+    let _ = &sub; // los subtítulos externos se piden aparte (fetch_subs) para no retrasar el arranque
+    let ext: Vec<ExtSub> = Vec::new();
+    let note = String::new();
     // MP4 con códecs que WebKit reproduce por sí mismo: se sirve el archivo tal cual por el proxy local
     // (barra de tiempo real y salto instantáneo); los subtítulos externos van como <track>.
     if vod && path_lc.ends_with(".mp4") && !force_ffmpeg {
@@ -1857,15 +1895,9 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
             if video_ok && audio_ok {
                 let hls_dir = state.hls_dir.clone();
                 let _ = std::fs::remove_dir_all(&hls_dir); let _ = std::fs::create_dir_all(&hls_dir);
-                let mut ext_subs = Vec::new();
-                for (i, e) in ext.iter().enumerate() {
-                    if std::fs::copy(&e.path, hls_dir.join(format!("ext_{i}.vtt"))).is_ok() {
-                        ext_subs.push(ExtSubUrl { label: e.label.clone(), lang: e.lang.clone(), url: format!("http://127.0.0.1:{}/ext_{i}.vtt", state.port) });
-                    }
-                }
                 let hex: String = url.bytes().map(|b| format!("{b:02x}")).collect();
                 return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/vod/{hex}", state.port), mode: "direct".into(),
-                    audios: p.audio.len(), subs: ext_subs.len(), ext_subs, note });
+                    audios: p.audio.len(), subs: 0, ext_subs: vec![], note });
             }
         }
     }
@@ -1965,7 +1997,9 @@ pub fn run() {
             let img_dir = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("images");
             let _ = std::fs::create_dir_all(&img_dir);
             let server_ua = std::sync::Arc::new(Mutex::new(config.user_agent.clone()));
-            let port = start_hls_server(hls_dir.clone(), img_dir, server_ua.clone());
+            let subs_dir = config_dir.join("subs");
+            let _ = std::fs::create_dir_all(&subs_dir);
+            let port = start_hls_server(hls_dir.clone(), img_dir, subs_dir, server_ua.clone());
             let refresh = config.refresh_minutes.max(15);
             app.manage(AppState {
                 store: Mutex::new(Store::default()),
@@ -1981,6 +2015,7 @@ pub fn run() {
                 meta_running: AtomicBool::new(false),
                 meta_progress: Mutex::new((0, 0)),
                 meta_queue: Mutex::new(Vec::new()),
+                probe_cache: Mutex::new(HashMap::new()),
                 server_ua,
             });
             let handle = app.handle().clone();
@@ -1996,7 +2031,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
             get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external,
-            vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, tmdb,
+            vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn
         ])
         .build(tauri::generate_context!())

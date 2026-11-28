@@ -34,6 +34,12 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   proveedor (las demás esperan). Los subtítulos externos van como `<track>`. El resto (MKV, DivX…) sigue por ffmpeg.
 - **Modo cine con películas y series**: el panel lateral muestra la ficha (géneros, sinopsis, dirección, reparto) y
   los títulos relacionados en lugar de la lista de canales.
+- **Menús Audio y Subtítulos** bajo la sinopsis: el de audio lista las pistas del archivo y las otras versiones
+  (idiomas) del título; el de subtítulos, las pistas internas y las externas, con ajuste de desfase (±0,1 s, ±1 s)
+  para subtítulos cronometrados para otra edición y "Otro subtítulo" para probar el siguiente candidato. Los
+  subtítulos externos se cargan después de arrancar el vídeo (no lo retrasan) como pistas `<track>`; con audio en
+  otro idioma se activa solo el español (latino externo > español interno > español externo). La pista de audio del
+  idioma de la fuente se fuerza al cargar, porque AVFoundation elige por el idioma del sistema.
 - **Audio y subtítulos en películas y series**: antes de reproducir, ffprobe detecta todas las pistas; ffmpeg saca cada
   audio como rendition HLS (AAC se copia, el resto se convierte) y cada subtítulo de texto como WebVTT segmentado,
   y la app escribe la lista maestra. Se eligen con los botones bajo la sinopsis (también en pantalla completa). Los
