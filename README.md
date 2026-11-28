@@ -20,6 +20,10 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   nada coincide en este momento, debajo aparecen los programas que coinciden en las próximas 24 h ("Ahora no, pero más
   tarde sí"). Ojo: la guía de algunos canales (DAZN España) solo trae "Programa por determinar", así que un partido puede
   aparecer únicamente en canales de otros países.
+- **Netflix y Disney+ dentro de la app** (prototipo): los botones de la cabecera abren cada plataforma en una ventana
+  WebKit propia (`open_platform`), con el User-Agent de Safari para que sirvan su reproductor con FairPlay. La sesión
+  y las cookies persisten entre arranques: inicias sesión una vez. No es un iframe (las plataformas lo prohíben), es un
+  navegador dedicado como el de Unite o Flotato; la reproducción con DRM depende de que WebKit la permita en la ventana.
 - Lee tu lista M3U y tu guía EPG (XMLTV, `.xml` o `.xml.gz`) directamente del proveedor.
 - Búsqueda sin tildes ni mayúsculas: "futbol" encuentra "Fútbol".
 - Pestaña **Parrilla**: canales a la izquierda y programas por horas a la derecha, con línea roja de "ahora",

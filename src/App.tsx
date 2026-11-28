@@ -14,7 +14,7 @@ import { FacetSidebar } from "@/components/FacetSidebar";
 import { VodView } from "@/components/VodView";
 import { Home } from "@/components/Home";
 import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
-import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
+import { Clapperboard, Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
 
 type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series";
 const LIVE_MODES: Mode[] = ["grid", "now", "later", "channel"];
@@ -139,6 +139,8 @@ export default function App() {
             </>
           )}
           {!isLive && <div className="flex-1" />}
+          <Button variant="outline" size="sm" onClick={() => api.openPlatform("netflix").catch((e) => alert(String(e)))} title="Abre Netflix en una ventana de la app (inicia sesión la primera vez)"><Clapperboard /> Netflix</Button>
+          <Button variant="outline" size="sm" onClick={() => api.openPlatform("disney").catch((e) => alert(String(e)))} title="Abre Disney+ en una ventana de la app (inicia sesión la primera vez)"><Clapperboard /> Disney+</Button>
           <Button variant="outline" size="icon" onClick={reload} title="Volver a descargar lista y guía" disabled={status?.loading}>
             {status?.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
           </Button>

@@ -2357,6 +2357,34 @@ fn stop_stream(state: State<'_, AppState>, slot: Option<u8>) {
     }
 }
 
+/// Abre (o trae al frente) una ventana WebKit propia con una plataforma de streaming (Netflix, Disney+…).
+/// Es un navegador dedicado dentro de la app: la sesión y las cookies persisten entre arranques y el
+/// User-Agent de Safari hace que la web entregue su reproductor con FairPlay (DRM) como en Safari.
+#[tauri::command]
+async fn open_platform(app: AppHandle, name: String) -> Result<(), String> {
+    let (label, url, title) = match name.as_str() {
+        "netflix" => ("netflix", "https://www.netflix.com/browse", "Netflix"),
+        "disney" => ("disney", "https://www.disneyplus.com/home", "Disney+"),
+        "prime" => ("prime", "https://www.primevideo.com/", "Prime Video"),
+        "max" => ("max", "https://play.max.com/", "Max"),
+        _ => return Err("Plataforma desconocida".into()),
+    };
+    if let Some(w) = app.get_webview_window(label) {
+        w.show().map_err(|e| e.to_string())?;
+        w.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url.parse().map_err(|_| "URL inválida")?))
+        .title(format!("{title} · Guía IPTV"))
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 500.0)
+        .user_agent(ua)
+        .build()
+        .map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn open_external(url: String, app_name: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") { return Err("URL inválida".into()); }
@@ -2426,7 +2454,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
-            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
             history_list, history_set, history_remove, channel_by_url, sports_events
