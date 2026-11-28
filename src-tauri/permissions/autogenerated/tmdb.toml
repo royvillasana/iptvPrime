@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tmdb"
+description = "Enables the tmdb command without any pre-configured scope."
+commands.allow = ["tmdb"]
+
+[[permission]]
+identifier = "deny-tmdb"
+description = "Denies the tmdb command without any pre-configured scope."
+commands.deny = ["tmdb"]

@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Logo } from "./Logo";
 import { Poster, groupVersions, normalize, splitList, str, type Item } from "./VodView";
-import { api, fmtDay, fmtTime, img, progress, type ChannelView, type FavItem, type HistItem, type PlayItem, type SportEvent, type VodKind } from "@/lib/api";
+import { api, fmtDay, fmtTime, img, progress, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type SportEvent, type VodKind } from "@/lib/api";
 import { findEvent, type EventInfo } from "@/lib/sports";
 import { history, useHistory } from "@/lib/history";
 import { useFavs } from "@/lib/favs";
@@ -72,6 +72,21 @@ function ContinueCard({ h, onPlay, onRemove }: { h: HistItem; onPlay: () => void
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={h.name}>{h.name}</div>
       <div className="truncate text-xs text-muted-foreground">{h.subtitle ? `${h.subtitle} · ` : ""}quedan {fmtLeft(Math.max(0, h.duration - h.position))}</div>
+    </div>
+  );
+}
+
+/// Título a medias en Netflix / Disney+: al pulsar se abre en la ventana de esa plataforma, en el mismo punto.
+function PlatformCard({ p, it }: { p: string; it: PlatItem }) {
+  return (
+    <div className="group relative w-[260px] shrink-0 cursor-pointer" onClick={() => api.openPlatform(p, it.path).catch((e) => alert(String(e)))} title={`Seguir viendo en ${PLATFORM_NAMES[p] ?? p}`}>
+      <div className="relative aspect-video overflow-hidden rounded-lg bg-zinc-900">
+        {it.image ? <img src={it.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-muted-foreground"><Film className="size-8" /></div>}
+        <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition-opacity group-hover:opacity-100"><span className="flex size-12 items-center justify-center rounded-full bg-white/90 text-black"><Play className="ml-0.5 size-6 fill-current" /></span></div>
+        <span className="absolute left-2 top-2 rounded bg-black/70 px-1.5 text-[10px] font-bold uppercase tracking-wider">{PLATFORM_NAMES[p] ?? p}</span>
+        {it.progress > 0 && <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div className="h-full bg-red-600" style={{ width: `${Math.min(100, it.progress)}%` }} /></div>}
+      </div>
+      <div className="mt-1 truncate text-sm font-medium" title={it.title}>{it.title}</div>
     </div>
   );
 }
@@ -295,6 +310,15 @@ export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
   playing: boolean;
 }) {
   const hist = useHistory();
+  // "Seguir viendo" de Netflix / Disney+: lo manda la ventana de cada plataforma cuando se abre
+  const [plat, setPlat] = useState<Record<string, PlatItem[]>>({});
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.platformsList().then((m) => alive && setPlat(m)).catch(() => {});
+    load();
+    const un = listen("platform-updated", load);
+    return () => { alive = false; un.then((f) => f()); };
+  }, []);
   const lists = useFavs();
   const [movies, setMovies] = useState<Item[]>([]);
   const [series, setSeries] = useState<Item[]>([]);
@@ -352,6 +376,11 @@ export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
             {continueItems.map((h) => <ContinueCard key={h.kind + h.id} h={h} onPlay={() => h.play && onResume({ ...h.play, resume: h.position })} onRemove={() => history.remove(h.kind, h.id)} />)}
           </Row>
         )}
+        {Object.entries(plat).filter(([, v]) => v.length > 0).map(([p, v]) => (
+          <Row key={p} title={`Seguir viendo en ${PLATFORM_NAMES[p] ?? p}`} hint="Se abre en la ventana de la plataforma">
+            {v.map((it) => <PlatformCard key={it.path} p={p} it={it} />)}
+          </Row>
+        ))}
         {mostWatched.length > 0 && (
           <Row title={<span className="flex items-center gap-2"><Radio className="size-4 text-red-400" />Canales más vistos</span>}>
             {mostWatched.map((h) => { const c = chans[h.id]; return <ChannelTile key={h.id} name={c?.name ?? h.name} logo={c?.logo ?? h.poster} now={c?.now ?? null} sub={`${fmtHours(h.seconds)} vistos`} onClick={() => openUrl(h.id, h.name)} />; })}

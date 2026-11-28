@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sports-events"
+description = "Enables the sports_events command without any pre-configured scope."
+commands.allow = ["sports_events"]
+
+[[permission]]
+identifier = "deny-sports-events"
+description = "Denies the sports_events command without any pre-configured scope."
+commands.deny = ["sports_events"]

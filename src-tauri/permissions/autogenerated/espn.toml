@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-espn"
+description = "Enables the espn command without any pre-configured scope."
+commands.allow = ["espn"]
+
+[[permission]]
+identifier = "deny-espn"
+description = "Denies the espn command without any pre-configured scope."
+commands.deny = ["espn"]

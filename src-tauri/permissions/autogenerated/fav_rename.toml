@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fav-rename"
+description = "Enables the fav_rename command without any pre-configured scope."
+commands.allow = ["fav_rename"]
+
+[[permission]]
+identifier = "deny-fav-rename"
+description = "Denies the fav_rename command without any pre-configured scope."
+commands.deny = ["fav_rename"]

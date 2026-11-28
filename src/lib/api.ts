@@ -35,6 +35,14 @@ export interface HistItem {
 }
 export interface SportEvent { channel: ChannelView; programme: Programme; live: boolean; others: number }
 export interface RelatedItem { name: string; poster: string; year: string; rating: number; open: () => void }
+/// Título a medias en Netflix / Disney+ (leído de su web en la ventana de la app)
+export interface PlatItem { title: string; path: string; image: string; progress: number }
+export const PLATFORM_NAMES: Record<string, string> = { netflix: "Netflix", disney: "Disney+", prime: "Prime Video", max: "Max" };
+/// ruta de búsqueda de un título dentro de cada plataforma
+export const platformSearch = (name: string, title: string) => {
+  const q = encodeURIComponent(title.replace(/\s*\(\d{4}\)\s*$/, "").trim());
+  return name === "disney" ? `/search?q=${q}` : name === "prime" ? `/search/ref=atv_nb_sr?phrase=${q}` : `/search?q=${q}`;
+};
 export interface VodInfo { plot: string; director: string; genres: string[]; cast: { name: string; role: string; pic: string }[]; related: RelatedItem[]; year: string; duration: string; rating: number }
 export interface AltSource { label: string; lang: string; url: string }
 export interface SubHint { kind: VodKind; tmdbId: string; season?: number; episode?: number; lang?: string }
@@ -73,8 +81,10 @@ export const api = {
   fetchSubs: (sub: SubHint, skip = 0) => invoke<{ subs: { label: string; lang: string; url: string }[]; note: string }>("fetch_subs", { sub, skip }),
   vodInfo: (kind: VodKind, id: string) => invoke<Record<string, unknown>>("vod_info", { kind, id }),
   vodUrl: (kind: VodKind, id: string, ext: string) => invoke<string>("vod_url", { kind, id, ext }),
-  /// ventana WebKit dedicada con Netflix, Disney+… ("netflix" | "disney" | "prime" | "max")
-  openPlatform: (name: string) => invoke<void>("open_platform", { name }),
+  /// ventana WebKit dedicada con Netflix, Disney+… ("netflix" | "disney" | "prime" | "max"); `path` abre una ruta concreta
+  openPlatform: (name: string, path?: string) => invoke<void>("open_platform", { name, path: path ?? null }),
+  /// "Seguir viendo" leído de las ventanas de las plataformas, por plataforma
+  platformsList: () => invoke<Record<string, PlatItem[]>>("platforms_list"),
   favLists: () => invoke<FavList[]>("fav_lists"),
   favCreate: (name: string) => invoke<FavList[]>("fav_create", { name }),
   favRename: (id: string, name: string) => invoke<FavList[]>("fav_rename", { id, name }),

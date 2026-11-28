@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vod-list"
+description = "Enables the vod_list command without any pre-configured scope."
+commands.allow = ["vod_list"]
+
+[[permission]]
+identifier = "deny-vod-list"
+description = "Denies the vod_list command without any pre-configured scope."
+commands.deny = ["vod_list"]

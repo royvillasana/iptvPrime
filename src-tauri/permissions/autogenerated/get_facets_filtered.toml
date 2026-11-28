@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-facets-filtered"
+description = "Enables the get_facets_filtered command without any pre-configured scope."
+commands.allow = ["get_facets_filtered"]
+
+[[permission]]
+identifier = "deny-get-facets-filtered"
+description = "Denies the get_facets_filtered command without any pre-configured scope."
+commands.deny = ["get_facets_filtered"]

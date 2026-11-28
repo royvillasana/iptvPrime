@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-categories-now"
+description = "Enables the categories_now command without any pre-configured scope."
+commands.allow = ["categories_now"]
+
+[[permission]]
+identifier = "deny-categories-now"
+description = "Denies the categories_now command without any pre-configured scope."
+commands.deny = ["categories_now"]

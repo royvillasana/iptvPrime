@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vod-meta-progress"
+description = "Enables the vod_meta_progress command without any pre-configured scope."
+commands.allow = ["vod_meta_progress"]
+
+[[permission]]
+identifier = "deny-vod-meta-progress"
+description = "Denies the vod_meta_progress command without any pre-configured scope."
+commands.deny = ["vod_meta_progress"]

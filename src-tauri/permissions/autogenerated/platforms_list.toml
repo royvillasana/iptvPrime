@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-platforms-list"
+description = "Enables the platforms_list command without any pre-configured scope."
+commands.allow = ["platforms_list"]
+
+[[permission]]
+identifier = "deny-platforms-list"
+description = "Denies the platforms_list command without any pre-configured scope."
+commands.deny = ["platforms_list"]

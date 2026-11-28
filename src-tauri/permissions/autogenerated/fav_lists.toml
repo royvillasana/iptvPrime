@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fav-lists"
+description = "Enables the fav_lists command without any pre-configured scope."
+commands.allow = ["fav_lists"]
+
+[[permission]]
+identifier = "deny-fav-lists"
+description = "Denies the fav_lists command without any pre-configured scope."
+commands.deny = ["fav_lists"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fav-delete"
+description = "Enables the fav_delete command without any pre-configured scope."
+commands.allow = ["fav_delete"]
+
+[[permission]]
+identifier = "deny-fav-delete"
+description = "Denies the fav_delete command without any pre-configured scope."
+commands.deny = ["fav_delete"]

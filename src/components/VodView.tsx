@@ -3,8 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
-import { Film, Languages, Loader2, Play, Search, Star, X } from "lucide-react";
+import { api, PLATFORM_NAMES, platformSearch, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
+import { Film, Languages, Loader2, Play, Search, Star, X, Clapperboard } from "lucide-react";
 import { genreIcon, AllIcon } from "@/lib/icons";
 import { useFavs } from "@/lib/favs";
 import { FavButton } from "./Favorites";
@@ -404,6 +404,13 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
             {poster ? <img src={img(poster)} alt="" className="w-full rounded-lg" /> : <div className="aspect-[2/3] rounded-lg bg-muted" />}
             {kind === "movie" && <Button className="mt-3 w-full" onClick={playMovie}><Play /> Reproducir</Button>}
             <div className="mt-2"><FavButton size="sm" className="w-full" item={{ kind, id: ver?.id ?? item.id, name: item.name, icon: poster, ext: ver?.ext ?? item.ext }} /></div>
+            {/* abre el título en la ventana de la plataforma (búsqueda por nombre; con sesión iniciada reproduce allí) */}
+            <div className="mt-2 grid grid-cols-2 gap-1">
+              {(["netflix", "disney"] as const).map((p) => (
+                <Button key={p} size="sm" variant="outline" title={`Buscar «${item.name}» en ${PLATFORM_NAMES[p]} (ventana de la app)`}
+                  onClick={() => api.openPlatform(p, platformSearch(p, item.name)).catch((e) => alert(String(e)))}><Clapperboard /> {PLATFORM_NAMES[p]}</Button>
+              ))}
+            </div>
           </div>
           <div className="min-w-0 space-y-3">
             {genre && <div className="flex flex-wrap gap-1">{splitList(genre).map((g) => <Badge key={g} variant="secondary" className="cursor-pointer" onClick={() => onGenre(g)}>{g}</Badge>)}</div>}

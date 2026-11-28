@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-channel-by-url"
+description = "Enables the channel_by_url command without any pre-configured scope."
+commands.allow = ["channel_by_url"]
+
+[[permission]]
+identifier = "deny-channel-by-url"
+description = "Denies the channel_by_url command without any pre-configured scope."
+commands.deny = ["channel_by_url"]

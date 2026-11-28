@@ -195,6 +195,9 @@ pub struct AppState {
     probe_cache: Mutex<HashMap<String, Probe>>,
     /// sesión de Pluto TV (token y parámetros del stitcher), se renueva cada hora
     pluto: Mutex<Option<PlutoSession>>,
+    /// "Seguir viendo" leído de las ventanas de Netflix / Disney+ (clave: netflix | disney)
+    platforms: Mutex<HashMap<String, Vec<PlatItem>>>,
+    platforms_path: PathBuf,
 }
 
 // ---------- utilidades ----------
@@ -2357,32 +2360,141 @@ fn stop_stream(state: State<'_, AppState>, slot: Option<u8>) {
     }
 }
 
+/// Título a medias en una plataforma de streaming, leído de su propia web (ventana de la app).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlatItem {
+    pub title: String,
+    /// ruta dentro de la plataforma ("/watch/8123…")
+    pub path: String,
+    pub image: String,
+    /// 0-100
+    pub progress: f64,
+}
+
+const PLATFORMS: &[(&str, &str, &str)] = &[
+    ("netflix", "https://www.netflix.com", "Netflix"),
+    ("disney", "https://www.disneyplus.com", "Disney+"),
+    ("prime", "https://www.primevideo.com", "Prime Video"),
+    ("max", "https://play.max.com", "Max"),
+];
+
+/// Página de inicio de cada plataforma.
+fn platform_home(label: &str) -> &'static str {
+    match label { "netflix" => "/browse", "disney" => "/home", _ => "/" }
+}
+
+/// Script inyectado en las ventanas de las plataformas: lee la fila "Seguir viendo" de la página y la manda a la app
+/// (`platform_report`) durante los primeros 40 s tras cada carga y cada vez que cambia la URL.
+const PLATFORM_SCRIPT: &str = r#"
+(function () {
+  if (window.__guiaIptv) return; window.__guiaIptv = true;
+  const host = location.hostname;
+  const platform = /netflix/.test(host) ? "netflix" : /disneyplus/.test(host) ? "disney" : /primevideo|amazon/.test(host) ? "prime" : /max\.com/.test(host) ? "max" : "";
+  if (!platform) return;
+  const pct = (el) => { const m = (el && el.getAttribute("style") || "").match(/width:\s*([\d.]+)%/); return m ? parseFloat(m[1]) : 0; };
+  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
+  function scrapeNetflix() {
+    const rows = Array.from(document.querySelectorAll(".lolomoRow, [data-list-context]"));
+    const row = rows.find((r) => /continueWatching/i.test(r.getAttribute("data-list-context") || "")) ||
+      rows.find((r) => /seguir viendo|continue watching|continuar viendo/i.test(clean(r.querySelector("h2, .row-header, .rowTitle")?.textContent)));
+    if (!row) return null;
+    const out = [];
+    row.querySelectorAll(".title-card, .slider-item").forEach((c) => {
+      const a = c.querySelector('a[href*="/watch/"]'); if (!a) return;
+      const path = (a.getAttribute("href") || "").split("?")[0]; if (!path) return;
+      const img = c.querySelector("img");
+      const title = clean(a.getAttribute("aria-label") || img?.getAttribute("alt") || c.querySelector(".fallback-text")?.textContent);
+      if (!title || out.some((o) => o.path === path)) return;
+      out.push({ title, path, image: img?.currentSrc || img?.src || "", progress: pct(c.querySelector(".progress-completed")) });
+    });
+    return out;
+  }
+  function scrapeGeneric() {
+    const heads = Array.from(document.querySelectorAll("h2, h3, h4, [role=heading]"));
+    const h = heads.find((e) => /seguir viendo|continue watching|continuar viendo|continuar|sigue viendo/i.test(clean(e.textContent)));
+    if (!h) return null;
+    let box = h; for (let i = 0; i < 6 && box && box.querySelectorAll("a[href]").length < 2; i++) box = box.parentElement;
+    if (!box) return null;
+    const out = [];
+    box.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.getAttribute("href") || ""; if (!/\/(video|play|watch|detail|browse\/entity|movies|series)\//i.test(href)) return;
+      const path = href.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+      const img = a.querySelector("img") || a.parentElement?.querySelector("img");
+      const title = clean(a.getAttribute("aria-label") || img?.getAttribute("alt") || a.textContent);
+      if (!title || out.some((o) => o.path === path)) return;
+      const bar = (a.closest("[class]") || a).querySelector('[role=progressbar], [class*="progress"] > div');
+      let progress = pct(bar);
+      const pb = a.closest("div")?.querySelector("[role=progressbar]");
+      if (!progress && pb) progress = parseFloat(pb.getAttribute("aria-valuenow") || "0") || 0;
+      out.push({ title, path, image: img?.currentSrc || img?.src || "", progress });
+    });
+    return out;
+  }
+  let last = "";
+  function tick() {
+    try {
+      const items = (platform === "netflix" ? scrapeNetflix() : scrapeGeneric());
+      if (!items || !items.length) return;
+      const key = JSON.stringify(items.map((i) => i.path + ":" + Math.round(i.progress)));
+      if (key === last) return; last = key;
+      const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) inv("platform_report", { platform, items: items.slice(0, 30) }).catch(() => {});
+    } catch (e) {}
+  }
+  let n = 0; const iv = setInterval(() => { tick(); if (++n > 20) clearInterval(iv); }, 2000);
+  let href = location.href;
+  setInterval(() => { if (location.href !== href) { href = location.href; last = ""; n = 0; } tick(); }, 5000);
+})();
+"#;
+
 /// Abre (o trae al frente) una ventana WebKit propia con una plataforma de streaming (Netflix, Disney+…).
 /// Es un navegador dedicado dentro de la app: la sesión y las cookies persisten entre arranques y el
 /// User-Agent de Safari hace que la web entregue su reproductor con FairPlay (DRM) como en Safari.
+/// `path`: ruta a abrir dentro de la plataforma ("/search?q=…", "/watch/123"); sin ella, la portada.
 #[tauri::command]
-async fn open_platform(app: AppHandle, name: String) -> Result<(), String> {
-    let (label, url, title) = match name.as_str() {
-        "netflix" => ("netflix", "https://www.netflix.com/browse", "Netflix"),
-        "disney" => ("disney", "https://www.disneyplus.com/home", "Disney+"),
-        "prime" => ("prime", "https://www.primevideo.com/", "Prime Video"),
-        "max" => ("max", "https://play.max.com/", "Max"),
-        _ => return Err("Plataforma desconocida".into()),
-    };
+async fn open_platform(app: AppHandle, name: String, path: Option<String>) -> Result<(), String> {
+    let (label, base, title) = PLATFORMS.iter().find(|p| p.0 == name).copied().ok_or("Plataforma desconocida")?;
+    let path = path.filter(|p| p.starts_with('/') && !p.starts_with("//")).unwrap_or_else(|| platform_home(label).to_string());
+    let url: tauri::Url = format!("{base}{path}").parse().map_err(|_| "URL inválida")?;
     if let Some(w) = app.get_webview_window(label) {
+        w.navigate(url).map_err(|e| e.to_string())?;
         w.show().map_err(|e| e.to_string())?;
+        w.unminimize().ok();
         w.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
     let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url.parse().map_err(|_| "URL inválida")?))
+    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
         .title(format!("{title} · Guía IPTV"))
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
         .user_agent(ua)
+        .initialization_script(PLATFORM_SCRIPT)
         .build()
         .map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
     Ok(())
+}
+
+/// Lo llama el script inyectado en la ventana de una plataforma con su fila "Seguir viendo".
+#[tauri::command]
+fn platform_report(window: tauri::Window, state: State<'_, AppState>, app: AppHandle, platform: String, items: Vec<PlatItem>) -> Result<(), String> {
+    // solo desde la ventana de esa misma plataforma
+    if window.label() != platform || !PLATFORMS.iter().any(|p| p.0 == platform) { return Err("Ventana no autorizada".into()); }
+    let items: Vec<PlatItem> = items.into_iter().filter(|i| !i.title.is_empty() && i.path.starts_with('/')).take(30).collect();
+    {
+        let mut m = state.platforms.lock().unwrap();
+        m.insert(platform.clone(), items);
+        if let Some(dir) = state.platforms_path.parent() { let _ = std::fs::create_dir_all(dir); }
+        let _ = std::fs::write(&state.platforms_path, serde_json::to_string(&*m).unwrap_or_default());
+    }
+    let _ = app.emit("platform-updated", platform);
+    Ok(())
+}
+
+#[tauri::command]
+fn platforms_list(state: State<'_, AppState>) -> HashMap<String, Vec<PlatItem>> {
+    state.platforms.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -2410,6 +2522,8 @@ pub fn run() {
             let favs_path = config_dir.join("favorites.json");
             let mut favs: Vec<FavList> = std::fs::read_to_string(&favs_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if favs.is_empty() { favs.push(FavList { id: "favoritos".into(), name: "Favoritos".into(), items: Vec::new() }); }
+            let platforms_path = config_dir.join("platforms.json");
+            let platforms: HashMap<String, Vec<PlatItem>> = std::fs::read_to_string(&platforms_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             let history_path = config_dir.join("history.json");
             let history: Vec<HistItem> = std::fs::read_to_string(&history_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             kill_stale_ffmpeg();
@@ -2440,6 +2554,8 @@ pub fn run() {
                 meta_queue: Mutex::new(Vec::new()),
                 probe_cache: Mutex::new(HashMap::new()),
                 pluto: Mutex::new(None),
+                platforms: Mutex::new(platforms),
+                platforms_path,
                 server_ua,
             });
             let handle = app.handle().clone();
@@ -2454,7 +2570,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
-            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_report, platforms_list,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
             history_list, history_set, history_remove, channel_by_url, sports_events

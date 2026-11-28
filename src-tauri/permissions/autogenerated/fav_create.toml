@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fav-create"
+description = "Enables the fav_create command without any pre-configured scope."
+commands.allow = ["fav_create"]
+
+[[permission]]
+identifier = "deny-fav-create"
+description = "Denies the fav_create command without any pre-configured scope."
+commands.deny = ["fav_create"]

@@ -23,7 +23,14 @@ let hist: Record<string, unknown>[] = [
 ];
 type Args = Record<string, unknown>;
 const handlers: Record<string, (a: Args) => unknown> = {
-  open_platform: (a: Args) => { window.open(a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com", "_blank"); },
+  open_platform: (a: Args) => { window.open((a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com") + (a.path ?? ""), "_blank"); },
+  platforms_list: () => ({
+    netflix: [
+      { title: "Berlín", path: "/watch/81569436", image: "https://picsum.photos/seed/berlin/640/360", progress: 42 },
+      { title: "The Crown", path: "/watch/80025678", image: "https://picsum.photos/seed/crown/640/360", progress: 80 },
+    ],
+    disney: [{ title: "Andor", path: "/video/5d9a3e7e", image: "https://picsum.photos/seed/andor/640/360", progress: 15 }],
+  }),
   get_status: () => ({ config: { m3uUrl: "http://x/get.php?username=u&password=p", epgUrl: "", refreshMinutes: 180, userAgent: "TiviMate/4.7.0", tmdbKey: "", osKey: "", osUser: "", osPass: "", subdlKey: "", pluto: true }, channels: 15296, vod: 24455, epgChannels: 1578, linked: 3062, lastUpdate: new Date().toISOString(), error: null, loading: false, ffmpeg: "/opt/homebrew/bin/ffmpeg", players: ["VLC"], port: 0 }),
   get_groups: () => [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }],
   get_facets_filtered: () => ({ lists: lists.map((l) => ({ id: l.id, name: l.name, count: l.items.length })), countries: [{ name: "España", count: 40 }], sports: [{ name: "Deportes", count: 40 }, { name: "Fútbol", count: 40 }], networks: [{ name: "Movistar+", count: 10, icon: "" }], groups: [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }] }),

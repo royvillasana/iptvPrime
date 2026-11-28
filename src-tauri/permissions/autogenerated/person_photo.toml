@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-person-photo"
+description = "Enables the person_photo command without any pre-configured scope."
+commands.allow = ["person_photo"]
+
+[[permission]]
+identifier = "deny-person-photo"
+description = "Denies the person_photo command without any pre-configured scope."
+commands.deny = ["person_photo"]
