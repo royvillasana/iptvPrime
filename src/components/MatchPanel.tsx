@@ -103,7 +103,7 @@ export function MatchTabs({ m, state, before = [], after = [], fit, value, onCha
         <tbody>
           {m.standings.map((r) => (
             <tr key={r.team} className={`border-t ${r.current ? "bg-primary/15 font-semibold" : ""}`}>
-              <td className="py-1 pl-2">{r.rank}</td><td className="max-w-[140px] truncate py-1">{r.team}</td>
+              <td className="py-1 pl-2">{r.rank}</td><td className="max-w-[160px] py-1"><div className="flex items-center gap-1.5">{r.logo ? <img src={r.logo} alt="" className="size-4 shrink-0 object-contain" loading="lazy" /> : <div className="size-4 shrink-0 rounded-full bg-muted" />}<span className="truncate">{r.team}</span></div></td>
               <td className="text-center">{r.played}</td><td className="text-center">{r.won}</td><td className="text-center">{r.drawn}</td><td className="text-center">{r.lost}</td><td className="text-center">{r.gd}</td><td className="pr-2 text-center font-semibold">{r.points}</td>
             </tr>
           ))}

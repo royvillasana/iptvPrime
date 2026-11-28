@@ -54,7 +54,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
           { type: { text: "Substitution" }, clock: { displayValue: "60'" }, team: { displayName: "Equipo 1" }, text: "Jugador A12 (Equipo 1) Substitution", scoringPlay: false },
           { type: { text: "Goal" }, clock: { displayValue: "65'" }, team: { displayName: "Equipo 1" }, text: "Jugador A11 (Equipo 1) Goal", scoringPlay: true },
         ],
-        standings: { header: "LaLiga", groups: [{ standings: { entries: ["Equipo 1", "Equipo 2", "Equipo 3"].map((t, i) => ({ team: t, stats: [{ name: "rank", displayValue: String(i + 1) }, { name: "gamesPlayed", displayValue: "10" }, { name: "wins", displayValue: String(7 - i) }, { name: "ties", displayValue: "1" }, { name: "losses", displayValue: String(2 + i) }, { name: "pointDifferential", displayValue: "+5" }, { name: "points", displayValue: String(22 - i * 3) }] })) } }] },
+        standings: { header: "LaLiga", groups: [{ standings: { entries: ["Equipo 1", "Equipo 2", "Equipo 3"].map((t, i) => ({ team: t, logo: [{ href: "https://a.espncdn.com/i/teamlogos/soccer/500/83.png" }], stats: [{ name: "rank", displayValue: String(i + 1) }, { name: "gamesPlayed", displayValue: "10" }, { name: "wins", displayValue: String(7 - i) }, { name: "ties", displayValue: "1" }, { name: "losses", displayValue: String(2 + i) }, { name: "pointDifferential", displayValue: "+5" }, { name: "points", displayValue: String(22 - i * 3) }] })) } }] },
       };
     }
     return {};

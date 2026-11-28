@@ -33,7 +33,9 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   así que WebKit muestra la barra de tiempo real y el salto es instantáneo. Como máximo dos descargas simultáneas al
   proveedor (las demás esperan). Los subtítulos externos van como `<track>`. El resto (MKV, DivX…) sigue por ffmpeg.
 - **Modo cine con películas y series**: el panel lateral muestra la ficha (géneros, sinopsis, dirección, reparto) y
-  los títulos relacionados en lugar de la lista de canales.
+  los títulos relacionados en lugar de la lista de canales. La tarjeta con el canal y el programa se muestra al cargar
+  y al mover el ratón, y se oculta a los 3 s como los controles del vídeo.
+- **Clasificación con escudos**: la tabla de posiciones del partido muestra el escudo de cada equipo (ESPN).
 - **Menús Audio y Subtítulos** bajo la sinopsis: el de audio lista las pistas del archivo y las otras versiones
   (idiomas) del título; el de subtítulos, las pistas internas y las externas, con ajuste de desfase (±0,1 s, ±1 s)
   para subtítulos cronometrados para otra edición y "Otro subtítulo" para probar el siguiente candidato. Los

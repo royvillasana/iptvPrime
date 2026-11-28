@@ -48,6 +48,14 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const [busy, setBusy] = useState(false);
   const [theater, setTheater] = useState(false);
   const [sidebar, setSidebar] = useState(true);
+  // Tarjeta de información en modo cine: visible al cargar y al mover el ratón, se oculta sola como los controles.
+  const [osd, setOsd] = useState(true);
+  const osdTimer = useRef<number | undefined>(undefined);
+  const pokeOsd = useCallback(() => {
+    setOsd(true);
+    window.clearTimeout(osdTimer.current);
+    osdTimer.current = window.setTimeout(() => setOsd(false), 3000);
+  }, []);
   const [tab, setTab] = useState("program");
   const [sq, setSq] = useState("");
   const [list, setList] = useState<ChannelView[]>([]);
@@ -150,6 +158,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
 
   // ---- modo cine: ventana a pantalla completa + barra lateral ----
   useEffect(() => { getCurrentWindow().setFullscreen(theater).catch(() => {}); }, [theater]);
+  useEffect(() => { if (theater) pokeOsd(); return () => window.clearTimeout(osdTimer.current); }, [theater, srcUrl, pokeOsd]);
   useEffect(() => {
     if (!theater) return;
     let alive = true;
@@ -304,7 +313,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   if (theater) {
     return (
       <div className="fixed inset-0 z-50 flex bg-black">
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1" onMouseMove={pokeOsd} onMouseLeave={() => setOsd(false)}>
           {video}
           {!sidebar && (
             <div className="absolute right-0 top-1/2 flex -translate-y-1/2 flex-col gap-1 rounded-l-md bg-black/50 p-1 opacity-60 transition-opacity hover:opacity-100">
@@ -313,7 +322,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
             </div>
           )}
           {(now || item.kind === "vod") && (
-            <div className="pointer-events-none absolute bottom-16 left-4 flex max-w-[60%] items-center gap-3 rounded-md bg-black/60 px-3 py-2 text-sm">
+            <div className={"pointer-events-none absolute bottom-16 left-4 flex max-w-[60%] items-center gap-3 rounded-md bg-black/60 px-3 py-2 text-sm transition-opacity duration-300 " + (osd ? "opacity-100" : "opacity-0")}>
               {d && <Logo src={d.logo} size={44} />}
               <div className="min-w-0">
                 <div className="truncate font-semibold">{d?.name}</div>
