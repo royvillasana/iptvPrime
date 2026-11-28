@@ -27,7 +27,7 @@ export interface Status {
   lastUpdate: string | null; error: string | null; loading: boolean; ffmpeg: string | null; players: string[]; port: number;
 }
 export interface GridRow { key: number; name: string; group: string; logo: string; url: string; hasEpg: boolean; programmes: Programme[] }
-export interface StreamInfo { url: string; mode: "direct" | "ffmpeg" }
+export interface StreamInfo { url: string; mode: "direct" | "ffmpeg"; audios: number; subs: number }
 
 export const api = {
   status: () => invoke<Status>("get_status"),
@@ -45,6 +45,7 @@ export const api = {
   categoriesNow: (filter: Filter) => invoke<GroupCount[]>("categories_now", { filter }),
   vodCategories: (kind: VodKind) => invoke<{ category_id: string; category_name: string }[]>("vod_categories", { kind }),
   vodList: (kind: VodKind) => invoke<Record<string, unknown>[]>("vod_list", { kind }),
+  vodMetaProgress: () => invoke<{ done: number; total: number; running: boolean }>("vod_meta_progress"),
   vodInfo: (kind: VodKind, id: string) => invoke<Record<string, unknown>>("vod_info", { kind, id }),
   vodUrl: (kind: VodKind, id: string, ext: string) => invoke<string>("vod_url", { kind, id, ext }),
   favLists: () => invoke<FavList[]>("fav_lists"),

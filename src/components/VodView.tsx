@@ -10,20 +10,20 @@ import { useFavs } from "@/lib/favs";
 import { FavButton } from "./Favorites";
 
 interface Item {
-  id: string; name: string; poster: string; rating: number; categoryId: string; year: string;
+  id: string; name: string; poster: string; rating: number; categoryId: string; year: string; date: string;
   genre: string; cast: string; plot: string; tmdbId: string; ext: string; added: number;
 }
 type Raw = Record<string, unknown>;
 const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const num = (v: unknown) => { const n = parseFloat(str(v)); return Number.isFinite(n) ? n : 0; };
 const splitList = (s: string) => s.split(/[,/|]/).map((x) => x.trim()).filter(Boolean);
-const yearOf = (name: string, date: string) => (name.match(/\((\d{4})\)/)?.[1]) || (date.match(/\d{4}/)?.[0]) || "";
+const yearOf = (name: string, date: string) => (date.match(/\d{4}/)?.[0]) || (name.match(/\((\d{4})\)/)?.[1]) || "";
 
 function normalize(kind: VodKind, r: Raw): Item {
   const name = str(r.name);
   return kind === "movie"
-    ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, ""), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added) }
-    : { id: str(r.series_id), name, poster: str(r.cover), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.releaseDate)), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: "", added: num(r.last_modified) };
+    ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date)), date: str(r.release_date), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added) }
+    : { id: str(r.series_id), name, poster: str(r.cover), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date) || str(r.releaseDate)), date: str(r.release_date) || str(r.releaseDate), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: "", added: num(r.last_modified) };
 }
 
 function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?: string }) {
@@ -49,7 +49,8 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
   const [actor, setActor] = useState("");
   const [actorIds, setActorIds] = useState<Set<string> | null>(null);
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState<"added" | "rating" | "name">("added");
+  const [sort, setSort] = useState<"added" | "year" | "yearAsc" | "rating" | "name">("added");
+  const [meta, setMeta] = useState<{ done: number; total: number; running: boolean } | null>(null);
   const [limit, setLimit] = useState(120);
   const [sel, setSel] = useState<Item | null>(null);
   const [list, setList] = useState("");
@@ -82,13 +83,32 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
       (!genre || splitList(it.genre).includes(genre)) &&
       (!actor || (actorIds ? actorIds.has(it.id) : it.cast.toLowerCase().includes(actor.toLowerCase()))) &&
       (!qq || it.name.toLowerCase().includes(qq) || it.cast.toLowerCase().includes(qq)));
+    const yr = (it: Item) => Number(it.year) || 0;
     if (sort === "rating") r = [...r].sort((a, b) => b.rating - a.rating);
+    else if (sort === "year") r = [...r].sort((a, b) => yr(b) - yr(a) || b.date.localeCompare(a.date) || b.added - a.added);
+    else if (sort === "yearAsc") r = [...r].sort((a, b) => (yr(a) || 9999) - (yr(b) || 9999) || a.date.localeCompare(b.date));
     else if (sort === "name") r = [...r].sort((a, b) => a.name.localeCompare(b.name));
     else r = [...r].sort((a, b) => b.added - a.added);
     return r;
   }, [items, cat, genre, actor, actorIds, q, sort, list, lists, kind]);
 
   useEffect(() => { setLimit(120); }, [cat, genre, actor, q, sort, list]);
+  // mientras el backend completa las fechas de estreno, refrescar la lista cada 20 s
+  useEffect(() => {
+    let alive = true;
+    let wasRunning = false;
+    const tick = async () => {
+      const m = await api.vodMetaProgress().catch(() => null);
+      if (!alive) return;
+      setMeta(m);
+      // refrescar mientras corre y una última vez al terminar, para recoger las últimas fechas
+      if (m?.running || wasRunning) { const l = await api.vodList(kind).catch(() => null); if (alive && l) setItems((l as Raw[]).map((r) => normalize(kind, r))); }
+      wasRunning = !!m?.running;
+    };
+    tick();
+    const id = setInterval(() => { if (document.visibilityState === "visible") tick(); }, 20_000);
+    return () => { alive = false; clearInterval(id); };
+  }, [kind]);
   useEffect(() => {
     const el = sentinel.current; if (!el) return;
     const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) setLimit((l) => l + 120); });
@@ -143,8 +163,9 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
             <Input value={q} onChange={(e) => setQ(e.target.value)} className="pl-9" placeholder={kind === "movie" ? "Buscar película…" : "Buscar serie o actor…"} />
           </div>
           <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className="h-9 rounded-md border bg-background px-2 text-sm">
-            <option value="added">Más recientes</option><option value="rating">Mejor valoradas</option><option value="name">Nombre</option>
+            <option value="added">Añadidas recientemente</option><option value="year">Año de estreno (nuevas primero)</option><option value="yearAsc">Año de estreno (antiguas primero)</option><option value="rating">Mejor valoradas</option><option value="name">Nombre</option>
           </select>
+          {meta?.running && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" />Fechas {meta.done}/{meta.total}</span>}
           {actor && <Badge className="cursor-pointer" onClick={() => { setActor(""); setActorIds(null); }}>Actor: {actor} <X className="ml-1 size-3" /></Badge>}
           <span className="text-xs text-muted-foreground">{filtered.length} títulos</span>
           {loading && <Loader2 className="size-4 animate-spin" />}

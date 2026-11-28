@@ -18,7 +18,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   categories_now: () => [{ name: "Deportes", count: 30 }, { name: "Fútbol", count: 20 }],
   get_grid: () => channels.map((c) => ({ key: c.key, name: c.name, group: c.group, logo: c.logo, url: c.url, hasEpg: c.hasEpg, programmes: c.now ? [c.now, c.next] : [] })),
   get_channel: (a) => ({ ...channels[Number(a.key)], schedule: [channels[Number(a.key)].now, channels[Number(a.key)].next].filter(Boolean) }),
-  start_stream: (a) => ({ url: a.url, mode: "direct" }),
+  start_stream: (a) => ({ url: a.url, mode: "direct", audios: 0, subs: 0 }),
   stop_stream: () => null,
   fav_lists: () => lists,
   fav_create: (a) => { lists.push({ id: "l" + Date.now(), name: String(a.name), items: [] }); return lists; },
@@ -28,10 +28,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
   vod_categories: () => [{ category_id: "1", category_name: "ESPAÑA - Acción" }, { category_id: "2", category_name: "ENGLISH - Drama" }],
   vod_list: (a) => Array.from({ length: 60 }, (_, i) => a.kind === "series"
     ? { series_id: String(i), name: `Serie ${i} (2024)`, cover: "", rating: String(i % 10), category_id: i % 2 ? "1" : "2", genre: "Drama / Crime", cast: "Actor Uno, Actriz Dos", plot: "Trama de la serie.", tmdb_id: "", last_modified: String(i) }
-    : { stream_id: String(i), name: `Película ${i} (2023)`, stream_icon: "", rating: String(i % 10), category_id: i % 2 ? "1" : "2", container_extension: "mp4", tmdb_id: "", added: String(i) }),
+    : { stream_id: String(i), name: `Película ${i} (2023)`, stream_icon: "", rating: String(i % 10), category_id: i % 2 ? "1" : "2", container_extension: "mp4", tmdb_id: "", added: String(i), release_date: i % 5 ? `${1990 + (i * 7) % 36}-0${1 + i % 9}-12` : "" }),
   vod_info: (a) => a.kind === "series"
     ? { info: { plot: "Trama", genre: "Drama", cast: "Actor Uno, Actriz Dos" }, episodes: { "1": [{ id: "1", episode_num: "1", title: "Serie - S01E01 - Piloto", container_extension: "mkv", season: "1", info: {} }] } }
     : { info: { plot: "Trama de la película", genre: "Acción / Drama", cast: "Actor Uno, Actriz Dos", director: "Director", releasedate: "2023-01-01", duration: "01:40:00" }, movie_data: {} },
+  vod_meta_progress: () => ({ done: 120, total: 300, running: true }),
   vod_url: (a) => `http://ejemplo.local/${a.kind}/u/p/${a.id}.${a.ext}`,
   person_photo: () => "",
   espn: (a) => {

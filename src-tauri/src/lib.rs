@@ -130,6 +130,9 @@ pub struct Status {
 pub struct StreamInfo {
     pub url: String,
     pub mode: String, // "direct" | "ffmpeg"
+    /// pistas detectadas con ffprobe (VOD): cuántos audios y subtítulos de texto ofrece la lista HLS
+    pub audios: usize,
+    pub subs: usize,
 }
 
 #[derive(Default)]
@@ -153,6 +156,12 @@ pub struct AppState {
     favs: Mutex<Vec<FavList>>,
     favs_path: PathBuf,
     server_ua: std::sync::Arc<Mutex<String>>,
+    /// fechas de estreno por título ("movie:ID" / "series:ID" → "YYYY-MM-DD", "" si el proveedor no la tiene)
+    vod_meta: Mutex<HashMap<String, String>>,
+    vod_meta_path: PathBuf,
+    meta_running: AtomicBool,
+    meta_progress: Mutex<(usize, usize)>,
+    meta_queue: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 // ---------- utilidades ----------
@@ -711,6 +720,7 @@ fn start_hls_server(dir: PathBuf, img_dir: PathBuf, ua: std::sync::Arc<Mutex<Str
                 Some("m3u8") => "application/vnd.apple.mpegurl",
                 Some("ts") => "video/mp2t",
                 Some("m4s") | Some("mp4") => "video/mp4",
+                Some("vtt") => "text/vtt",
                 _ => "application/octet-stream",
             };
             let data = std::fs::read(&file).unwrap_or_default();
@@ -764,7 +774,8 @@ fn stop_player(state: &AppState) {
 
 /// Al arrancar: elimina ffmpeg de instancias anteriores que sigan escribiendo en nuestra carpeta HLS.
 fn kill_stale_ffmpeg() {
-    let _ = Command::new("pkill").args(["-f", "guia-iptv-hls"]).status();
+    // solo procesos ffmpeg que escriban en nuestra carpeta HLS (no cualquier comando que mencione la ruta)
+    let _ = Command::new("pkill").args(["-f", "^/[^ ]*/ffmpeg .*guia-iptv-hls"]).status();
 }
 
 // ---------- favoritos ----------
@@ -872,9 +883,131 @@ async fn vod_categories(app: AppHandle, kind: String) -> Result<serde_json::Valu
     xtream(&app, if kind == "series" { "get_series_categories" } else { "get_vod_categories" }, "", 6 * 3600).await
 }
 
+/// Lista de películas o series con la fecha de estreno (`release_date`) fusionada desde la caché
+/// de metadatos; arranca en segundo plano la descarga de las fechas que falten.
 #[tauri::command]
 async fn vod_list(app: AppHandle, kind: String) -> Result<serde_json::Value, String> {
-    xtream(&app, if kind == "series" { "get_series" } else { "get_vod_streams" }, "", 6 * 3600).await
+    let kind = if kind == "series" { "series".to_string() } else { "movie".to_string() };
+    let mut v = xtream(&app, if kind == "series" { "get_series" } else { "get_vod_streams" }, "", 6 * 3600).await?;
+    let state = app.state::<AppState>();
+    let id_key = if kind == "series" { "series_id" } else { "stream_id" };
+    let mut missing: Vec<String> = Vec::new();
+    if let Some(arr) = v.as_array_mut() {
+        let meta = state.vod_meta.lock().unwrap();
+        for it in arr.iter_mut() {
+            let id = json_str(&it[id_key]);
+            let known = meta.get(&format!("{kind}:{id}"));
+            let date = match known { Some(d) => d.clone(), None => { missing.push(id.clone()); String::new() } };
+            if date.is_empty() {
+                // sin fecha del proveedor: año entre paréntesis en el nombre, si lo hay
+                if let Some(y) = year_in_name(&json_str(&it["name"])) { it["release_date"] = serde_json::Value::String(y); }
+            } else { it["release_date"] = serde_json::Value::String(date); }
+        }
+    }
+    if !missing.is_empty() { enrich_vod_meta(app.clone(), kind, missing); }
+    Ok(v)
+}
+
+fn json_str(v: &serde_json::Value) -> String {
+    match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Number(n) => n.to_string(), _ => String::new() }
+}
+
+fn year_in_name(name: &str) -> Option<String> {
+    let b = name.as_bytes();
+    (0..b.len().saturating_sub(5)).rev().find_map(|i| {
+        if b[i] == b'(' && b[i + 5] == b')' && b[i + 1..i + 5].iter().all(|c| c.is_ascii_digit()) {
+            let y = &name[i + 1..i + 5];
+            if y.starts_with("19") || y.starts_with("20") { return Some(y.to_string()); }
+        }
+        None
+    })
+}
+
+/// Fecha de estreno de un detalle Xtream: película → info.releasedate; serie → info.releaseDate o la
+/// fecha más antigua de sus episodios.
+fn release_date_of(kind: &str, d: &serde_json::Value) -> String {
+    let info = &d["info"];
+    let direct = ["releasedate", "release_date", "releaseDate"].iter().map(|k| json_str(&info[*k])).find(|x| x.len() >= 4);
+    if let Some(x) = direct { return x; }
+    if kind == "movie" {
+        return ["releasedate", "release_date"].iter().map(|k| json_str(&d["movie_data"][*k])).find(|x| x.len() >= 4).unwrap_or_default();
+    }
+    let mut best = String::new();
+    if let Some(seasons) = d["episodes"].as_object() {
+        for eps in seasons.values() {
+            for e in eps.as_array().map(|a| a.iter()).into_iter().flatten() {
+                let x = ["releaseDate", "release_date", "releasedate", "air_date"].iter().map(|k| json_str(&e["info"][*k])).find(|x| x.len() >= 4).unwrap_or_default();
+                if x.len() >= 4 && (best.is_empty() || x < best) { best = x; }
+            }
+        }
+    }
+    best
+}
+
+fn save_vod_meta(state: &AppState) {
+    let meta = state.vod_meta.lock().unwrap();
+    let _ = std::fs::write(&state.vod_meta_path, serde_json::to_string(&*meta).unwrap_or_default());
+}
+
+/// Descarga en segundo plano (4 a la vez) la fecha de estreno de los títulos que no están en la caché.
+/// Las peticiones se encolan: si ya hay una descarga en marcha (p. ej. series), las películas esperan su turno.
+fn enrich_vod_meta(app: AppHandle, kind: String, ids: Vec<String>) {
+    let state = app.state::<AppState>();
+    {
+        let mut q = state.meta_queue.lock().unwrap();
+        if q.iter().any(|(k, _)| *k == kind) { return; }
+        state.meta_progress.lock().unwrap().1 += ids.len();
+        q.push((kind, ids));
+    }
+    if state.meta_running.swap(true, Ordering::SeqCst) { return; }
+    *state.meta_progress.lock().unwrap() = { let q = state.meta_queue.lock().unwrap(); (0, q.iter().map(|(_, v)| v.len()).sum()) };
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let mut n = 0usize;
+        loop {
+            let job = state.meta_queue.lock().unwrap().first().cloned();
+            let Some((kind, ids)) = job else { break };
+            let cfg = state.config.lock().unwrap().clone();
+            if let Some(c) = xtream_creds(&cfg) {
+                let (action, param) = if kind == "series" { ("get_series_info", "series_id") } else { ("get_vod_info", "vod_id") };
+                let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                let mut tasks = Vec::new();
+                for id in ids {
+                    let url = format!("{}/player_api.php?username={}&password={}&action={}&{}={}", c.host, c.user, c.pass, action, param, id);
+                    let (ua, sem, kind) = (cfg.user_agent.clone(), sem.clone(), kind.clone());
+                    tasks.push(tauri::async_runtime::spawn(async move {
+                        let _p = sem.acquire().await.ok();
+                        let d = http_json(&url, &ua, 40).await.unwrap_or(serde_json::Value::Null);
+                        (id, d, kind)
+                    }));
+                }
+                for t in tasks {
+                    if let Ok((id, d, kind)) = t.await {
+                        // un fallo de red no se apunta: se reintentará en la próxima carga
+                        if !d.is_null() { state.vod_meta.lock().unwrap().insert(format!("{kind}:{id}"), release_date_of(&kind, &d)); }
+                        n += 1;
+                        state.meta_progress.lock().unwrap().0 = n;
+                        if n % 50 == 0 { save_vod_meta(&state); let _ = app.emit("vod-meta", n as i64); }
+                    }
+                }
+                save_vod_meta(&state);
+            }
+            state.meta_queue.lock().unwrap().retain(|(k, _)| *k != kind);
+            state.api_cache.lock().unwrap().retain(|k, _| !k.starts_with("get_series:") && !k.starts_with("get_vod_streams:"));
+        }
+        state.meta_running.store(false, Ordering::SeqCst);
+        let _ = app.emit("vod-meta", -1i64);
+    });
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaProgress { pub done: usize, pub total: usize, pub running: bool }
+
+#[tauri::command]
+fn vod_meta_progress(state: State<'_, AppState>) -> MetaProgress {
+    let (done, total) = *state.meta_progress.lock().unwrap();
+    MetaProgress { done, total, running: state.meta_running.load(Ordering::SeqCst) }
 }
 
 #[tauri::command]
@@ -1200,8 +1333,102 @@ fn get_grid(state: State<'_, AppState>, q: String, filter: Filter, only_epg: boo
     out
 }
 
+/// Una pista de audio o subtítulos del archivo (índice relativo a su tipo: a:0, a:1…, s:0…).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track { pub idx: usize, pub codec: String, pub lang: String, pub title: String, pub channels: u32 }
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Probe { pub video: String, pub audio: Vec<Track>, pub subs: Vec<Track> }
+
+/// Códecs de subtítulos de texto que ffmpeg puede convertir a WebVTT (los de imagen, PGS/DVD, no).
+fn is_text_sub(codec: &str) -> bool {
+    matches!(codec, "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text" | "ttml")
+}
+
+/// Sondea las pistas de un archivo (VOD) con ffprobe: una conexión corta que se cierra antes de lanzar ffmpeg.
+fn probe_tracks(ffmpeg: &Path, url: &str, ua: &str) -> Option<Probe> {
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
+    if !ffprobe.is_file() { return None; }
+    let out = Command::new(ffprobe)
+        .args(["-v", "error", "-user_agent", if ua.is_empty() { "Mozilla/5.0" } else { ua },
+               "-show_entries", "stream=index,codec_type,codec_name,channels:stream_tags=language,title",
+               "-of", "json", url])
+        .stdin(Stdio::null()).output().ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let mut p = Probe::default();
+    for st in v["streams"].as_array()? {
+        let kind = st["codec_type"].as_str().unwrap_or("");
+        let codec = st["codec_name"].as_str().unwrap_or("").to_string();
+        let tags = &st["tags"];
+        let t = Track {
+            idx: 0, codec: codec.clone(),
+            lang: tags["language"].as_str().unwrap_or("").to_string(),
+            title: tags["title"].as_str().unwrap_or("").to_string(),
+            channels: st["channels"].as_u64().unwrap_or(0) as u32,
+        };
+        match kind {
+            "video" if p.video.is_empty() => p.video = codec,
+            "audio" => { let i = p.audio.len(); p.audio.push(Track { idx: i, ..t }); }
+            "subtitle" => { let i = p.subs.len(); p.subs.push(Track { idx: i, ..t }); }
+            _ => {}
+        }
+    }
+    Some(p)
+}
+
+/// Nombre legible de una pista para el menú del reproductor.
+fn track_name(t: &Track, fallback: &str) -> String {
+    let lc = t.lang.to_lowercase();
+    let lang = match lc.as_str() {
+        "spa" | "es" | "esp" => "Español", "eng" | "en" => "English", "fra" | "fre" | "fr" => "Français",
+        "deu" | "ger" | "de" => "Deutsch", "ita" | "it" => "Italiano", "por" | "pt" => "Português",
+        "cat" => "Català", "eus" | "baq" => "Euskara", "glg" => "Galego", "jpn" | "ja" => "日本語",
+        "lat" => "Latino", "und" | "" => "", other => other,
+    }.to_string();
+    // el título solo aporta si es corto y no es el nombre del idioma ni la etiqueta de un grupo de release
+    let tl = t.title.trim().to_lowercase();
+    let generic = ["spanish", "english", "french", "german", "italian", "portuguese", "castellano", "latino", "español", "latin", "japanese", "catalan", "forced", "sdh", "full", "cc"];
+    let useful_title = !tl.is_empty() && tl.chars().count() <= 24 && !tl.contains("galaxy") && !tl.contains("rarbg") && !tl.contains("yts") && !tl.contains('!') && !tl.contains("www.")
+        && !generic.contains(&tl.as_str()) && tl != lang.to_lowercase();
+    let mut name = if !lang.is_empty() { lang.clone() } else if useful_title { t.title.trim().to_string() } else { fallback.to_string() };
+    if useful_title && !lang.is_empty() { name = format!("{name} · {}", t.title.trim()); }
+    if tl.contains("forced") || tl.contains("forzad") { name.push_str(" (forzados)"); }
+    if tl.contains("sdh") || tl.contains("cc") && tl.len() <= 3 { name.push_str(" (SDH)"); }
+    if t.channels > 2 { name.push_str(&format!(" {}.1", t.channels - 1)); }
+    name.replace('"', "'")
+}
+
+/// Código de idioma ISO 639-1/2 tal cual para el atributo LANGUAGE (vacío si no hay).
+fn track_lang(t: &Track) -> String { t.lang.trim().to_lowercase() }
+
+/// Escribe la lista maestra HLS con las pistas de audio alternativas y los subtítulos WebVTT.
+fn write_master(dir: &Path, probe: &Probe) -> std::io::Result<()> {
+    let mut m = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
+    for (i, a) in probe.audio.iter().enumerate() {
+        let lang = track_lang(a);
+        m.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"{}\",{}DEFAULT={},AUTOSELECT=YES,URI=\"stream_a{}.m3u8\"\n",
+            track_name(a, &format!("Audio {}", i + 1)),
+            if lang.is_empty() { String::new() } else { format!("LANGUAGE=\"{lang}\",") },
+            if i == 0 { "YES" } else { "NO" }, a.idx));
+    }
+    let subs: Vec<&Track> = probe.subs.iter().filter(|s| is_text_sub(&s.codec)).collect();
+    for (i, s) in subs.iter().enumerate() {
+        let lang = track_lang(s);
+        m.push_str(&format!("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"{}\",{}DEFAULT=NO,AUTOSELECT=NO,URI=\"sub_{}.m3u8\"\n",
+            track_name(s, &format!("Subtítulos {}", i + 1)),
+            if lang.is_empty() { String::new() } else { format!("LANGUAGE=\"{lang}\",") },
+            s.idx));
+    }
+    m.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=12000000,AUDIO=\"aud\"{}\nstream_0.m3u8\n",
+        if subs.is_empty() { "" } else { ",SUBTITLES=\"sub\"" }));
+    std::fs::write(dir.join("index.m3u8"), m)
+}
+
 /// Lanza ffmpeg remuxeando la URL a HLS fMP4 en `dir`. Devuelve el proceso y un buffer con su stderr.
-fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod: bool) -> Result<(Child, std::sync::Arc<Mutex<String>>), String> {
+/// Con `probe` (VOD) saca todas las pistas de audio como renditions y cada subtítulo de texto como WebVTT.
+fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod: bool, probe: Option<&Probe>) -> Result<(Child, std::sync::Arc<Mutex<String>>), String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // /bin/sh lanza ffmpeg en su propio grupo de procesos y lo mata si la app (pid) desaparece,
@@ -1214,22 +1441,56 @@ fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod:
               "-user_agent", if ua.is_empty() { "Mozilla/5.0" } else { ua },
               "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
               "-fflags", "+genpts+discardcorrupt",
-              "-i", url,
-              "-sn", "-dn",
-              "-c:v", "copy"]);
-    if hvc1 { cmd.args(["-tag:v", "hvc1"]); }
-    cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", "160k", "-f", "hls", "-hls_time", "4",
-              "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]);
-    if vod {
-        // película/episodio: se conservan todos los segmentos para poder retroceder y avanzar
-        cmd.args(["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "independent_segments"]);
-    } else {
-        cmd.args(["-hls_list_size", "10", "-hls_flags", "delete_segments+independent_segments"]);
+              "-i", url, "-dn"]);
+    match probe.filter(|p| vod && !p.audio.is_empty()) {
+        Some(p) => {
+            // vídeo + todas las pistas de audio (AAC se copia; el resto se convierte a AAC estéreo)
+            cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
+            if hvc1 { cmd.args(["-tag:v", "hvc1"]); }
+            let mut vsm = String::from("v:0,agroup:aud");
+            for (i, a) in p.audio.iter().enumerate() {
+                cmd.arg("-map").arg(format!("0:a:{}", a.idx));
+                if a.codec == "aac" && a.channels <= 2 {
+                    cmd.arg(format!("-c:a:{i}")).arg("copy");
+                } else {
+                    cmd.arg(format!("-c:a:{i}")).arg("aac").arg(format!("-ac:a:{i}")).arg("2").arg(format!("-b:a:{i}")).arg("160k");
+                }
+                vsm.push_str(&format!(" a:{i},agroup:aud,name:a{}", a.idx));
+            }
+            cmd.args(["-sn", "-f", "hls", "-hls_time", "4", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init_%v.mp4",
+                      "-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "independent_segments",
+                      "-var_stream_map", &vsm, "-master_pl_name", "ffmpeg_master.m3u8", "-hls_segment_filename"])
+               .arg(dir.join("seg_%v_%05d.m4s"))
+               .arg(dir.join("stream_%v.m3u8"));
+            // cada subtítulo de texto: WebVTT segmentado con su propia lista (misma conexión de entrada)
+            for s in p.subs.iter().filter(|s| is_text_sub(&s.codec)) {
+                let list = dir.join(format!("sub_{}.m3u8", s.idx));
+                // lista vacía válida por si el reproductor la pide antes del primer diálogo
+                let _ = std::fs::write(&list, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n");
+                cmd.arg("-map").arg(format!("0:s:{}", s.idx))
+                   .args(["-c:s", "webvtt", "-f", "segment", "-segment_time", "4", "-segment_format", "webvtt",
+                          "-segment_list_type", "m3u8", "-segment_list_size", "0", "-segment_list"]).arg(&list)
+                   .arg(dir.join(format!("sub_{}_%05d.vtt", s.idx)));
+            }
+            let _ = write_master(dir, p);
+        }
+        None => {
+            cmd.args(["-sn", "-c:v", "copy"]);
+            if hvc1 { cmd.args(["-tag:v", "hvc1"]); }
+            cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", "160k", "-f", "hls", "-hls_time", "4",
+                      "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]);
+            if vod {
+                // película/episodio: se conservan todos los segmentos para poder retroceder y avanzar
+                cmd.args(["-hls_list_size", "0", "-hls_playlist_type", "event", "-hls_flags", "independent_segments"]);
+            } else {
+                cmd.args(["-hls_list_size", "10", "-hls_flags", "delete_segments+independent_segments"]);
+            }
+            cmd.args(["-hls_segment_filename"])
+               .arg(dir.join("seg%05d.m4s"))
+               .arg(dir.join("stream.m3u8"));
+        }
     }
-    cmd.args(["-hls_segment_filename"])
-       .arg(dir.join("seg%05d.m4s"))
-       .arg(dir.join("stream.m3u8"))
-       .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("No se pudo iniciar ffmpeg: {e}"))?;
     let log = std::sync::Arc::new(Mutex::new(String::new()));
     if let Some(stderr) = child.stderr.take() {
@@ -1273,27 +1534,42 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result
     let path_lc = url.split('?').next().unwrap_or("").to_lowercase();
     let is_hls = path_lc.ends_with(".m3u8") || url.contains("output=m3u8") || url.contains("output=hls");
     let vod = url.contains("/movie/") || url.contains("/series/");
-    // HLS y MP4 los reproduce WebKit directamente (el MP4 con saltos por rangos HTTP)
-    if (is_hls || path_lc.ends_with(".mp4")) && !force_ffmpeg {
-        return Ok(StreamInfo { url, mode: "direct".into() });
+    if is_hls && !force_ffmpeg {
+        return Ok(StreamInfo { url, mode: "direct".into(), audios: 0, subs: 0 });
     }
-    let ffmpeg = find_ffmpeg().ok_or("ffmpeg no está instalado. Instálalo con: brew install ffmpeg")?;
+    let ua = state.config.lock().unwrap().user_agent.clone();
+    let ffmpeg_opt = find_ffmpeg();
+    // VOD: sondear pistas para ofrecer todos los audios y subtítulos; sin pistas extra, el MP4 va directo
+    let probe = match (&ffmpeg_opt, vod) {
+        (Some(f), true) => { let (f, u, a) = (f.clone(), url.clone(), ua.clone()); tokio::task::spawn_blocking(move || probe_tracks(&f, &u, &a)).await.ok().flatten() }
+        _ => None,
+    };
+    let extra_tracks = probe.as_ref().map(|p| p.audio.len() > 1 || p.subs.iter().any(|s| is_text_sub(&s.codec))).unwrap_or(false);
+    if path_lc.ends_with(".mp4") && !force_ffmpeg && !extra_tracks {
+        return Ok(StreamInfo { url, mode: "direct".into(), audios: 0, subs: 0 });
+    }
+    let (n_audios, n_subs) = match (&probe, extra_tracks) {
+        (Some(p), _) => (p.audio.len(), p.subs.iter().filter(|s| is_text_sub(&s.codec)).count()),
+        _ => (0, 0),
+    };
+    let ffmpeg = ffmpeg_opt.ok_or("ffmpeg no está instalado. Instálalo con: brew install ffmpeg")?;
     let dir = state.hls_dir.clone();
-    let playlist = dir.join("stream.m3u8");
+    let multi = probe.as_ref().map(|p| !p.audio.is_empty()).unwrap_or(false);
+    let playlist = dir.join(if multi { "stream_0.m3u8" } else { "stream.m3u8" });
+    let entry = if multi { "index.m3u8" } else { "stream.m3u8" };
     // pista por nombre del canal: "(HEVC)", "H265"…
     let mut hvc1 = {
         let store = state.store.lock().unwrap();
         store.channels.iter().find(|c| c.url == url)
             .map(|c| { let n = fold(&format!("{} {}", c.name, c.tvg_name)); n.contains("hevc") || n.contains("h265") || n.contains("h.265") })
             .unwrap_or(false)
-    };
-    let ua = state.config.lock().unwrap().user_agent.clone();
+    } || probe.as_ref().map(|p| p.video == "hevc").unwrap_or(false);
     let mut retried_403 = false;
     let mut attempts = 0;
     'outer: loop {
         attempts += 1;
         if attempts > 3 { return Err("No se pudo abrir el stream tras varios intentos".into()); }
-        let (mut child, log) = spawn_ffmpeg(&ffmpeg, &url, &dir, hvc1, &ua, vod)?;
+        let (mut child, log) = spawn_ffmpeg(&ffmpeg, &url, &dir, hvc1, &ua, vod, probe.as_ref())?;
         let started = std::time::Instant::now();
         loop {
             if let Ok(Some(_)) = child.try_wait() {
@@ -1324,7 +1600,7 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         *state.player.lock().unwrap() = Some(child);
-        return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/stream.m3u8", state.port), mode: "ffmpeg".into() });
+        return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/{}", state.port, entry), mode: "ffmpeg".into(), audios: n_audios, subs: n_subs });
     }
 }
 
@@ -1353,6 +1629,8 @@ pub fn run() {
             let config_path = config_dir.join("config.json");
             let config: Config = std::fs::read_to_string(&config_path).ok()
                 .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let vod_meta_path = config_dir.join("vod_meta.json");
+            let vod_meta: HashMap<String, String> = std::fs::read_to_string(&vod_meta_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             let favs_path = config_dir.join("favorites.json");
             let mut favs: Vec<FavList> = std::fs::read_to_string(&favs_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if favs.is_empty() { favs.push(FavList { id: "favoritos".into(), name: "Favoritos".into(), items: Vec::new() }); }
@@ -1373,6 +1651,11 @@ pub fn run() {
                 api_cache: Mutex::new(HashMap::new()),
                 favs: Mutex::new(favs),
                 favs_path,
+                vod_meta: Mutex::new(vod_meta),
+                vod_meta_path,
+                meta_running: AtomicBool::new(false),
+                meta_progress: Mutex::new((0, 0)),
+                meta_queue: Mutex::new(Vec::new()),
                 server_ua,
             });
             let handle = app.handle().clone();
@@ -1388,7 +1671,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
             get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external,
-            vod_categories, vod_list, vod_info, vod_url, tmdb,
+            vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn
         ])
         .build(tauri::generate_context!())

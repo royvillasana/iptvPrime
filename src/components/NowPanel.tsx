@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Logo } from "./Logo";
 import { FavButton } from "./Favorites";
+import { TrackMenu } from "./TrackMenu";
 import { MatchTabs, Scoreboard, useMatch } from "./MatchPanel";
 import { api, fmtTime, progress, type ChannelDetail, type ChannelView, type Filter, type PlayItem } from "@/lib/api";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, Search, X } from "lucide-react";
@@ -18,6 +19,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const vodKey = item?.kind === "vod" ? item.url ?? null : null;
   const [detail, setDetail] = useState<ChannelDetail | null>(null);
   const [msg, setMsg] = useState("");
+  const [tracks, setTracks] = useState<{ audios: number; subs: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [theater, setTheater] = useState(false);
   const [sidebar, setSidebar] = useState(true);
@@ -67,6 +69,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
     try {
       const info = await api.startStream(url, forceFfmpeg);
       if (info.mode === "ffmpeg") triedFfmpeg.current = true;
+      setTracks({ audios: info.audios, subs: info.subs });
       if (v.canPlayType("application/vnd.apple.mpegurl")) {
         v.src = info.url;
       } else if (Hls.isSupported()) {
@@ -162,6 +165,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
           {d.next.desc && <p className="line-clamp-2 text-xs text-muted-foreground">{d.next.desc}</p>}
         </div>
       )}
+      {tracks && (tracks.audios > 1 || tracks.subs > 0) && <TrackMenu videoRef={videoRef} expect={tracks} />}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {players.map((p) => (
           <Button key={p} size="sm" variant="secondary" onClick={() => d && api.openExternal(d.url, p).then(() => setMsg(`Abriendo en ${p}…`))}><ExternalLink /> {p}</Button>

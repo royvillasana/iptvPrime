@@ -13,9 +13,17 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
 - **Tipos** (barra lateral): filtra los canales en directo por deporte (fútbol, béisbol, básquet, motor…),
   por cadena deportiva (ESPN, DirecTV Sports, TNT Sports, DAZN, Movistar+…), por país y por grupo del proveedor.
   La clasificación sale del nombre del canal y del grupo (`src-tauri/src/lib.rs`, tablas `SPORTS`, `NETWORKS`, `COUNTRIES`).
-- **Películas y Series** (listas Xtream): categorías, géneros, búsqueda, orden por recientes o valoración, ficha con
-  póster, sinopsis, reparto, dirección, temporadas y episodios, y títulos relacionados por reparto y género.
-  Con una clave gratuita de TMDB (⚙︎) se añaden fotos del reparto, títulos por actor y películas similares.
+- **Películas y Series** (listas Xtream): categorías, géneros, búsqueda, orden por fecha de incorporación, año de
+  estreno (nuevas o antiguas primero), valoración o nombre, ficha con póster, sinopsis, reparto, dirección, temporadas y
+  episodios, y títulos relacionados por reparto y género. Con una clave gratuita de TMDB (⚙︎) se añaden fotos del
+  reparto, títulos por actor y películas similares.
+- **Fecha de estreno**: las listas del proveedor no la traen, así que la app pide la ficha de cada título en segundo
+  plano (4 a la vez), la guarda en `vod_meta.json` junto a la configuración y la fusiona en las listas. Las series toman
+  la fecha del primer episodio. Mientras se completa, aparece "Fechas N/total" junto al orden.
+- **Audio y subtítulos en películas y series**: antes de reproducir, ffprobe detecta todas las pistas; ffmpeg saca cada
+  audio como rendition HLS (AAC se copia, el resto se convierte) y cada subtítulo de texto como WebVTT segmentado,
+  y la app escribe la lista maestra. Se eligen con los botones bajo la sinopsis (también en pantalla completa). Los
+  subtítulos de imagen (PGS/DVD) no se pueden mostrar.
 - Listas Xtream con películas y series mezcladas: solo se muestran los canales en directo (`/live/`).
 - Reproductor integrado en un panel superior (vídeo + ahora/después) y modo pantalla completa con barra lateral de canales.
 - Reproductor integrado: los streams HLS se reproducen directo; los `.ts` se convierten al vuelo con ffmpeg
