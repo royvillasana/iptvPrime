@@ -1,10 +1,23 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "platforms",
-  "description": "Ventanas de Netflix, Disney+, Prime Video y Max: solo pueden mandar su fila Seguir viendo a la app",
-  "windows": ["netflix", "disney", "prime", "max"],
+  "description": "Webviews de Netflix, Disney+, Prime Video y Max dentro de la ventana principal: solo pueden mandar su fila Seguir viendo a la app",
   "remote": {
-    "urls": ["https://*.netflix.com/*", "https://*.disneyplus.com/*", "https://*.primevideo.com/*", "https://*.amazon.com/*", "https://*.max.com/*"]
+    "urls": [
+      "https://*.netflix.com/*",
+      "https://*.disneyplus.com/*",
+      "https://*.primevideo.com/*",
+      "https://*.amazon.com/*",
+      "https://*.max.com/*"
+    ]
   },
-  "permissions": ["allow-platform-report"]
+  "permissions": [
+    "allow-platform-report"
+  ],
+  "webviews": [
+    "netflix",
+    "disney",
+    "prime",
+    "max"
+  ]
 }

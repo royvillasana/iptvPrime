@@ -1,10 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": [
-    "main"
-  ],
+  "description": "Permisos del webview principal (la interfaz de la app)",
   "permissions": [
     "core:default",
     "opener:default",
@@ -44,6 +41,10 @@
     "allow-history-set",
     "allow-history-remove",
     "allow-channel-by-url",
-    "allow-sports-events"
+    "allow-sports-events",
+    "allow-platform-hide"
+  ],
+  "webviews": [
+    "main"
   ]
 }

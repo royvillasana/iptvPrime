@@ -198,6 +198,8 @@ pub struct AppState {
     /// "Seguir viendo" leído de las ventanas de Netflix / Disney+ (clave: netflix | disney)
     platforms: Mutex<HashMap<String, Vec<PlatItem>>>,
     platforms_path: PathBuf,
+    /// webview de plataforma visible dentro de la ventana principal y alto de la cabecera que deja libre (px lógicos)
+    platform_shown: Mutex<Option<(String, f64)>>,
 }
 
 // ---------- utilidades ----------
@@ -2395,18 +2397,26 @@ const PLATFORM_SCRIPT: &str = r#"
   const pct = (el) => { const m = (el && el.getAttribute("style") || "").match(/width:\s*([\d.]+)%/); return m ? parseFloat(m[1]) : 0; };
   const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
   function scrapeNetflix() {
-    const rows = Array.from(document.querySelectorAll(".lolomoRow, [data-list-context]"));
-    const row = rows.find((r) => /continueWatching/i.test(r.getAttribute("data-list-context") || "")) ||
-      rows.find((r) => /seguir viendo|continue watching|continuar viendo/i.test(clean(r.querySelector("h2, .row-header, .rowTitle")?.textContent)));
-    if (!row) return null;
+    // UI de Netflix (2026): filas <section data-uia="carousel-row-section-N"> con <h2>"Continuar viendo contenido de…";
+    // tarjetas <a data-uia="progress-card" href="/browse?jbv=ID" aria-label="Título"> con <img> y, al lado,
+    // span.progress-bar > span.progress-completed. La UI antigua usaba [data-list-context="continueWatching"].
+    const secs = Array.from(document.querySelectorAll("section, [data-list-context]"));
+    const sec = secs.find((r) => /continueWatching/i.test(r.getAttribute("data-list-context") || "")) ||
+      secs.find((r) => /continuar viendo|continue watching|seguir viendo|reprendre/i.test(clean(r.querySelector("h2, h3, .row-header, .rowTitle")?.textContent)));
+    if (!sec) return null;
     const out = [];
-    row.querySelectorAll(".title-card, .slider-item").forEach((c) => {
-      const a = c.querySelector('a[href*="/watch/"]'); if (!a) return;
-      const path = (a.getAttribute("href") || "").split("?")[0]; if (!path) return;
-      const img = c.querySelector("img");
-      const title = clean(a.getAttribute("aria-label") || img?.getAttribute("alt") || c.querySelector(".fallback-text")?.textContent);
+    sec.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.getAttribute("href") || "";
+      const m = href.match(/jbv=(\d+)/) || href.match(/\/watch\/(\d+)/); if (!m) return;
+      const path = "/watch/" + m[1];
+      const img = a.querySelector("img");
+      const title = clean(a.getAttribute("aria-label") || img?.getAttribute("alt") || a.querySelector(".fallback-text")?.textContent);
       if (!title || out.some((o) => o.path === path)) return;
-      out.push({ title, path, image: img?.currentSrc || img?.src || "", progress: pct(c.querySelector(".progress-completed")) });
+      const card = a.parentElement || a;
+      const bar = card.querySelector(".progress-bar"), done = card.querySelector(".progress-completed");
+      let progress = pct(done);
+      if (!progress && bar && done && bar.offsetWidth) progress = Math.round((done.offsetWidth / bar.offsetWidth) * 100);
+      out.push({ title, path, image: img?.currentSrc || img?.src || "", progress });
     });
     return out;
   }
@@ -2435,52 +2445,94 @@ const PLATFORM_SCRIPT: &str = r#"
   function tick() {
     try {
       const items = (platform === "netflix" ? scrapeNetflix() : scrapeGeneric());
+      console.log("[guia-iptv]", platform, "rows:", document.querySelectorAll("section, [data-list-context]").length, "items:", items ? items.length : "sin fila", "ipc:", !!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke));
       if (!items || !items.length) return;
       const key = JSON.stringify(items.map((i) => i.path + ":" + Math.round(i.progress)));
       if (key === last) return; last = key;
       const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-      if (inv) inv("platform_report", { platform, items: items.slice(0, 30) }).catch(() => {});
+      if (inv) inv("platform_report", { platform, items: items.slice(0, 30) }).then(() => console.log("[guia-iptv] enviado", items.length)).catch((e) => console.log("[guia-iptv] error", String(e)));
     } catch (e) {}
   }
-  let n = 0; const iv = setInterval(() => { tick(); if (++n > 20) clearInterval(iv); }, 2000);
+  // Netflix pinta las filas al hacer scroll: si la fila existe pero está vacía y el usuario no ha hecho scroll,
+  // se baja un instante hasta ella y se vuelve arriba
+  let nudged = false;
+  function nudge() {
+    if (nudged || platform !== "netflix" || window.scrollY > 0) return;
+    const row = Array.from(document.querySelectorAll("section")).find((r) => /continuar viendo|continue watching|seguir viendo/i.test(clean(r.querySelector("h2, h3")?.textContent)));
+    if (!row || row.querySelector("a[href]")) return;
+    nudged = true; row.scrollIntoView({ block: "center" });
+    setTimeout(() => { tick(); window.scrollTo(0, 0); }, 1500);
+  }
+  let n = 0; const iv = setInterval(() => { tick(); if (n > 2) nudge(); if (++n > 20) clearInterval(iv); }, 2000);
   let href = location.href;
   setInterval(() => { if (location.href !== href) { href = location.href; last = ""; n = 0; } tick(); }, 5000);
 })();
 "#;
 
-/// Abre (o trae al frente) una ventana WebKit propia con una plataforma de streaming (Netflix, Disney+…).
-/// Es un navegador dedicado dentro de la app: la sesión y las cookies persisten entre arranques y el
-/// User-Agent de Safari hace que la web entregue su reproductor con FairPlay (DRM) como en Safari.
-/// `path`: ruta a abrir dentro de la plataforma ("/search?q=…", "/watch/123"); sin ella, la portada.
+/// Rectángulo que ocupa el webview de una plataforma: toda la ventana principal menos la cabecera (`top`).
+/// En macOS la posición del webview hijo se interpreta en píxeles físicos (con escala 2 quedaba a mitad de
+/// altura, tapando la cabecera), así que se pasa en físicos; el tamaño va en lógicos, que sí se respeta.
+fn platform_bounds(win: &tauri::Window, top: f64) -> Option<(tauri::PhysicalPosition<i32>, tauri::LogicalSize<f64>)> {
+    let scale = win.scale_factor().ok()?;
+    let size = win.inner_size().ok()?.to_logical::<f64>(scale);
+    Some((tauri::PhysicalPosition::new(0, (top * scale).round() as i32), tauri::LogicalSize::new(size.width, (size.height - top).max(100.0))))
+}
+
+/// Recoloca el webview de plataforma visible (al cambiar el tamaño de la ventana o la cabecera).
+fn platform_relayout(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let shown = state.platform_shown.lock().unwrap().clone();
+    let Some((label, top)) = shown else { return };
+    let (Some(win), Some(wv)) = (app.get_window("main"), app.get_webview(&label)) else { return };
+    if let Some((pos, size)) = platform_bounds(&win, top) { let _ = wv.set_position(pos); let _ = wv.set_size(size); }
+}
+
+/// Muestra una plataforma de streaming (Netflix, Disney+…) DENTRO de la ventana principal, debajo de la
+/// cabecera de la app, como webview hijo con el User-Agent de Safari (la web entrega su reproductor con
+/// FairPlay). La sesión y las cookies persisten entre arranques. `path`: ruta a abrir ("/search?q=…",
+/// "/watch/123"); sin ella, se queda donde estaba (o en la portada la primera vez). `top`: alto de la cabecera.
 #[tauri::command]
-async fn open_platform(app: AppHandle, name: String, path: Option<String>) -> Result<(), String> {
+async fn open_platform(app: AppHandle, name: String, path: Option<String>, top: Option<f64>) -> Result<(), String> {
     let (label, base, title) = PLATFORMS.iter().find(|p| p.0 == name).copied().ok_or("Plataforma desconocida")?;
-    let path = path.filter(|p| p.starts_with('/') && !p.starts_with("//")).unwrap_or_else(|| platform_home(label).to_string());
-    let url: tauri::Url = format!("{base}{path}").parse().map_err(|_| "URL inválida")?;
-    if let Some(w) = app.get_webview_window(label) {
-        w.navigate(url).map_err(|e| e.to_string())?;
-        w.show().map_err(|e| e.to_string())?;
-        w.unminimize().ok();
-        w.set_focus().map_err(|e| e.to_string())?;
-        return Ok(());
+    let win = app.get_window("main").ok_or("Sin ventana principal")?;
+    let state = app.state::<AppState>();
+    let top = top.unwrap_or_else(|| state.platform_shown.lock().unwrap().as_ref().map(|s| s.1).unwrap_or(60.0)).max(0.0);
+    let path = path.filter(|p| p.starts_with('/') && !p.starts_with("//"));
+    // las demás plataformas se ocultan (solo una visible)
+    for (other, _, _) in PLATFORMS { if *other != label { if let Some(w) = app.get_webview(other) { let _ = w.hide(); } } }
+    let (pos, size) = platform_bounds(&win, top).ok_or("No se pudo medir la ventana")?;
+    if let Some(wv) = app.get_webview(label) {
+        if let Some(p) = path { wv.navigate(format!("{base}{p}").parse().map_err(|_| "URL inválida")?).map_err(|e| e.to_string())?; }
+        wv.set_position(pos).map_err(|e| e.to_string())?;
+        wv.set_size(size).map_err(|e| e.to_string())?;
+        wv.show().map_err(|e| e.to_string())?;
+        let _ = wv.set_focus();
+    } else {
+        let url: tauri::Url = format!("{base}{}", path.unwrap_or_else(|| platform_home(label).to_string())).parse().map_err(|_| "URL inválida")?;
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+        let builder = tauri::webview::WebviewBuilder::new(label, tauri::WebviewUrl::External(url))
+            .user_agent(ua)
+            .initialization_script(PLATFORM_SCRIPT);
+        let wv = win.add_child(builder, pos, size).map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
+        // diagnóstico: con GUIA_DEBUG=1 en el entorno se abre el inspector web de la plataforma
+        if std::env::var("GUIA_DEBUG").is_ok() { wv.open_devtools(); }
     }
-    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
-        .title(format!("{title} · Guía IPTV"))
-        .inner_size(1280.0, 800.0)
-        .min_inner_size(800.0, 500.0)
-        .user_agent(ua)
-        .initialization_script(PLATFORM_SCRIPT)
-        .build()
-        .map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
+    *state.platform_shown.lock().unwrap() = Some((label.to_string(), top));
     Ok(())
+}
+
+/// Oculta la plataforma visible (al cambiar de pestaña); la página sigue viva y vuelve donde estaba.
+#[tauri::command]
+fn platform_hide(app: AppHandle, state: State<'_, AppState>) {
+    let shown = state.platform_shown.lock().unwrap().take();
+    if let Some((label, _)) = shown { if let Some(w) = app.get_webview(&label) { let _ = w.hide(); } }
 }
 
 /// Lo llama el script inyectado en la ventana de una plataforma con su fila "Seguir viendo".
 #[tauri::command]
-fn platform_report(window: tauri::Window, state: State<'_, AppState>, app: AppHandle, platform: String, items: Vec<PlatItem>) -> Result<(), String> {
-    // solo desde la ventana de esa misma plataforma
-    if window.label() != platform || !PLATFORMS.iter().any(|p| p.0 == platform) { return Err("Ventana no autorizada".into()); }
+fn platform_report(webview: tauri::Webview, state: State<'_, AppState>, app: AppHandle, platform: String, items: Vec<PlatItem>) -> Result<(), String> {
+    // solo desde el webview de esa misma plataforma
+    if webview.label() != platform || !PLATFORMS.iter().any(|p| p.0 == platform) { return Err("Webview no autorizado".into()); }
     let items: Vec<PlatItem> = items.into_iter().filter(|i| !i.title.is_empty() && i.path.starts_with('/')).take(30).collect();
     {
         let mut m = state.platforms.lock().unwrap();
@@ -2556,8 +2608,14 @@ pub fn run() {
                 pluto: Mutex::new(None),
                 platforms: Mutex::new(platforms),
                 platforms_path,
+                platform_shown: Mutex::new(None),
                 server_ua,
             });
+            // el webview de Netflix/Disney+ sigue el tamaño de la ventana
+            if let Some(main) = app.get_webview_window("main") {
+                let h = app.handle().clone();
+                main.on_window_event(move |e| { if let tauri::WindowEvent::Resized(_) = e { platform_relayout(&h); } });
+            }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let _ = do_reload(handle.clone()).await;
@@ -2570,7 +2628,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
-            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_report, platforms_list,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_hide, platform_report, platforms_list,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
             history_list, history_set, history_remove, channel_by_url, sports_events

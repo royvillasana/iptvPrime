@@ -23,7 +23,8 @@ let hist: Record<string, unknown>[] = [
 ];
 type Args = Record<string, unknown>;
 const handlers: Record<string, (a: Args) => unknown> = {
-  open_platform: (a: Args) => { window.open((a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com") + (a.path ?? ""), "_blank"); },
+  open_platform: (a: Args) => { if (a.path) window.open((a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com") + a.path, "_blank"); },
+  platform_hide: () => undefined,
   platforms_list: () => ({
     netflix: [
       { title: "Berlín", path: "/watch/81569436", image: "https://picsum.photos/seed/berlin/640/360", progress: 42 },

@@ -16,7 +16,8 @@ import { Home } from "@/components/Home";
 import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
 import { Clapperboard, Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
 
-type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series";
+type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series" | "netflix" | "disney";
+const PLATFORM_MODES: Mode[] = ["netflix", "disney"];
 const LIVE_MODES: Mode[] = ["grid", "now", "later", "channel"];
 
 export default function App() {
@@ -40,6 +41,32 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const seq = useRef(0);
   const isLive = LIVE_MODES.includes(mode);
+  const isPlatform = PLATFORM_MODES.includes(mode);
+  const headerRef = useRef<HTMLElement>(null);
+  const [platErr, setPlatErr] = useState("");
+
+  // Netflix / Disney+ como webview dentro de la ventana, justo debajo de la cabecera
+  const showPlatform = useCallback((name: string, path?: string) => {
+    const top = headerRef.current ? headerRef.current.getBoundingClientRect().bottom : 60;
+    setPlatErr("");
+    api.openPlatform(name, path, top).catch((e) => setPlatErr(String(e)));
+  }, []);
+  useEffect(() => {
+    if (isPlatform) showPlatform(mode); else api.platformHide().catch(() => {});
+  }, [mode, isPlatform, showPlatform]);
+  useEffect(() => {
+    // desde una ficha o la portada: cambia a la pestaña y abre la ruta pedida
+    const onOpen = (e: Event) => { const d = (e as CustomEvent<{ name: string; path?: string }>).detail; setMode(d.name as Mode); showPlatform(d.name, d.path); };
+    window.addEventListener("open-platform", onOpen);
+    return () => window.removeEventListener("open-platform", onOpen);
+  }, [showPlatform]);
+  useEffect(() => {
+    // si la cabecera cambia de alto, el webview se recoloca
+    if (!isPlatform || !headerRef.current) return;
+    const ro = new ResizeObserver(() => showPlatform(mode));
+    ro.observe(headerRef.current);
+    return () => ro.disconnect();
+  }, [isPlatform, mode, showPlatform]);
 
   const refreshMeta = useCallback(async () => {
     const [s, c] = await Promise.all([api.status(), api.categoriesNow(filter)]);
@@ -109,7 +136,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
+      <header ref={headerRef} className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
         <div className="flex flex-wrap items-center gap-3 px-4 py-3">
           <div className="flex items-center gap-2 text-lg font-bold"><Tv className="size-5" /> Guía IPTV</div>
           <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
@@ -121,6 +148,8 @@ export default function App() {
               <TabsTrigger value="channel">Canales</TabsTrigger>
               <TabsTrigger value="movie">Películas</TabsTrigger>
               <TabsTrigger value="series">Series</TabsTrigger>
+              <TabsTrigger value="netflix"><Clapperboard className="size-3.5" /> Netflix</TabsTrigger>
+              <TabsTrigger value="disney"><Clapperboard className="size-3.5" /> Disney+</TabsTrigger>
             </TabsList>
           </Tabs>
           {isLive && (
@@ -139,8 +168,6 @@ export default function App() {
             </>
           )}
           {!isLive && <div className="flex-1" />}
-          <Button variant="outline" size="sm" onClick={() => api.openPlatform("netflix").catch((e) => alert(String(e)))} title="Abre Netflix en una ventana de la app (inicia sesión la primera vez)"><Clapperboard /> Netflix</Button>
-          <Button variant="outline" size="sm" onClick={() => api.openPlatform("disney").catch((e) => alert(String(e)))} title="Abre Disney+ en una ventana de la app (inicia sesión la primera vez)"><Clapperboard /> Disney+</Button>
           <Button variant="outline" size="icon" onClick={reload} title="Volver a descargar lista y guía" disabled={status?.loading}>
             {status?.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
           </Button>
@@ -159,7 +186,12 @@ export default function App() {
         )}
       </header>
 
-      <div className="flex flex-wrap gap-4 px-4 py-1.5 text-xs text-muted-foreground">
+      {isPlatform && (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+          {platErr ? <span className="text-red-400">{platErr}</span> : <><Loader2 className="size-5 animate-spin" /> Cargando {mode === "netflix" ? "Netflix" : "Disney+"}… (inicia sesión la primera vez)</>}
+        </div>
+      )}
+      {!isPlatform && <div className="flex flex-wrap gap-4 px-4 py-1.5 text-xs text-muted-foreground">
         {status && status.config.m3uUrl ? (
           <>
             <span>{status.channels} canales en directo</span>
@@ -171,13 +203,13 @@ export default function App() {
           </>
         ) : <span>Configura tus fuentes con el botón ⚙︎ para empezar.</span>}
         {status?.error && <span className="text-red-400">Error: {status.error}</span>}
-      </div>
+      </div>}
 
-      <NowPanel item={playing} onClose={closePlayer} onSelect={openLive}
+      {!isPlatform && <NowPanel item={playing} onClose={closePlayer} onSelect={openLive}
         second={playing?.kind === "live" ? second : null} onSecond={setSecond} pickSecond={pickSecond} onPickSecond={setPickSecond} onSwap={swapSecond}
-        players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />
+        players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />}
 
-      <div className="flex min-h-0 flex-1">
+      {!isPlatform && <div className="flex min-h-0 flex-1">
         {mode === "home" && <Home onLive={openLive} onResume={playVod} onOpenVod={(kind, id) => { setVodOpen({ kind, id }); setMode(kind); }} hasVod={(status?.vod ?? 0) > 0} playing={playing !== null} />}
         {isLive && sidebar && <FacetSidebar filter={filter} onChange={setFilter} refreshKey={refreshKey} />}
         {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} /></div>}
@@ -202,7 +234,7 @@ export default function App() {
         )}
         {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={playVod} tmdb={!!status?.config.tmdbKey}
           openId={vodOpen?.kind === mode ? vodOpen.id : undefined} onOpened={() => setVodOpen(null)} />}
-      </div>
+      </div>}
 
       {status && (
         <SettingsDialog open={cfgOpen} onOpenChange={setCfgOpen} config={status.config} onSave={saveConfig} saving={saving} />

@@ -82,7 +82,11 @@ export const api = {
   vodInfo: (kind: VodKind, id: string) => invoke<Record<string, unknown>>("vod_info", { kind, id }),
   vodUrl: (kind: VodKind, id: string, ext: string) => invoke<string>("vod_url", { kind, id, ext }),
   /// ventana WebKit dedicada con Netflix, Disney+… ("netflix" | "disney" | "prime" | "max"); `path` abre una ruta concreta
-  openPlatform: (name: string, path?: string) => invoke<void>("open_platform", { name, path: path ?? null }),
+  openPlatform: (name: string, path?: string, top?: number) => invoke<void>("open_platform", { name, path: path ?? null, top: top ?? null }),
+  /// oculta la plataforma visible (al cambiar de pestaña); la página sigue viva
+  platformHide: () => invoke<void>("platform_hide"),
+  /// pide a la app que muestre una plataforma (desde una ficha o la portada); App.tsx escucha este evento
+  showPlatform: (name: string, path?: string) => { window.dispatchEvent(new CustomEvent("open-platform", { detail: { name, path } })); },
   /// "Seguir viendo" leído de las ventanas de las plataformas, por plataforma
   platformsList: () => invoke<Record<string, PlatItem[]>>("platforms_list"),
   favLists: () => invoke<FavList[]>("fav_lists"),

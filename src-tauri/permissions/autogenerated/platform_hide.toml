@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-platform-hide"
+description = "Enables the platform_hide command without any pre-configured scope."
+commands.allow = ["platform_hide"]
+
+[[permission]]
+identifier = "deny-platform-hide"
+description = "Denies the platform_hide command without any pre-configured scope."
+commands.deny = ["platform_hide"]

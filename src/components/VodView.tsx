@@ -408,7 +408,7 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
             <div className="mt-2 grid grid-cols-2 gap-1">
               {(["netflix", "disney"] as const).map((p) => (
                 <Button key={p} size="sm" variant="outline" title={`Buscar «${item.name}» en ${PLATFORM_NAMES[p]} (ventana de la app)`}
-                  onClick={() => api.openPlatform(p, platformSearch(p, item.name)).catch((e) => alert(String(e)))}><Clapperboard /> {PLATFORM_NAMES[p]}</Button>
+                  onClick={() => { api.showPlatform(p, platformSearch(p, item.name)); onClose(); }}><Clapperboard /> {PLATFORM_NAMES[p]}</Button>
               ))}
             </div>
           </div>

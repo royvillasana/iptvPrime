@@ -79,7 +79,7 @@ function ContinueCard({ h, onPlay, onRemove }: { h: HistItem; onPlay: () => void
 /// Título a medias en Netflix / Disney+: al pulsar se abre en la ventana de esa plataforma, en el mismo punto.
 function PlatformCard({ p, it }: { p: string; it: PlatItem }) {
   return (
-    <div className="group relative w-[260px] shrink-0 cursor-pointer" onClick={() => api.openPlatform(p, it.path).catch((e) => alert(String(e)))} title={`Seguir viendo en ${PLATFORM_NAMES[p] ?? p}`}>
+    <div className="group relative w-[260px] shrink-0 cursor-pointer" onClick={() => api.showPlatform(p, it.path)} title={`Seguir viendo en ${PLATFORM_NAMES[p] ?? p}`}>
       <div className="relative aspect-video overflow-hidden rounded-lg bg-zinc-900">
         {it.image ? <img src={it.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-muted-foreground"><Film className="size-8" /></div>}
         <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition-opacity group-hover:opacity-100"><span className="flex size-12 items-center justify-center rounded-full bg-white/90 text-black"><Play className="ml-0.5 size-6 fill-current" /></span></div>

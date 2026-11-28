@@ -20,10 +20,14 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   nada coincide en este momento, debajo aparecen los programas que coinciden en las próximas 24 h ("Ahora no, pero más
   tarde sí"). Ojo: la guía de algunos canales (DAZN España) solo trae "Programa por determinar", así que un partido puede
   aparecer únicamente en canales de otros países.
-- **Netflix y Disney+ dentro de la app**: los botones de la cabecera abren cada plataforma en una ventana WebKit propia
-  (`open_platform`), con el User-Agent de Safari para que sirvan su reproductor con FairPlay (comprobado: Netflix
+- **Netflix y Disney+ dentro de la app**: pestañas de la cabecera que muestran cada plataforma como webview hijo
+  dentro de la ventana principal, debajo de la cabecera de la app (`open_platform`, función `unstable` de Tauri:
+  `Window::add_child`), con el User-Agent de Safari para que sirvan su reproductor con FairPlay (comprobado: Netflix
   reproduce). La sesión y las cookies persisten entre arranques: inicias sesión una vez. No es un iframe (las
-  plataformas lo prohíben), es un navegador dedicado como el de Unite o Flotato. Desde la ficha de cualquier película o
+  plataformas lo prohíben), es un navegador dedicado como el de Unite o Flotato. Al cambiar de pestaña el webview se
+  oculta (`platform_hide`) y sigue vivo; se recoloca al cambiar el tamaño de la ventana. Las capacidades van por
+  webview (`capabilities/default.json` solo para `main`; `platforms.json` solo `platform_report` para los de las
+  plataformas), así una web remota nunca puede llamar a otros comandos de la app. Desde la ficha de cualquier película o
   serie, "Netflix" / "Disney+" buscan ese título dentro de la plataforma. Un script inyectado en esas ventanas
   (`PLATFORM_SCRIPT`) lee su fila "Seguir viendo" y la manda a la app (`platform_report`, permitido solo desde esas
   ventanas por `capabilities/platforms.json`); la portada la muestra como "Seguir viendo en Netflix / Disney+" y cada
