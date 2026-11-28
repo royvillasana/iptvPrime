@@ -8,7 +8,7 @@ import { Logo } from "./Logo";
 import { FavButton } from "./Favorites";
 import { TrackMenu } from "./TrackMenu";
 import { MatchTabs, Scoreboard, useMatch } from "./MatchPanel";
-import { api, fmtTime, progress, type ChannelDetail, type ChannelView, type Filter, type PlayItem } from "@/lib/api";
+import { api, fmtTime, img, progress, type ChannelDetail, type ChannelView, type Filter, type PlayItem } from "@/lib/api";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, Search, X } from "lucide-react";
 
 export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onlyEpg }: {
@@ -22,6 +22,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const [tracks, setTracks] = useState<{ audios: number; subs: number } | null>(null);
   const [srcUrl, setSrcUrl] = useState("");   // fuente en reproducción (puede ser otra versión/idioma del mismo título)
   const [srcLang, setSrcLang] = useState("");  // idioma del audio de esa fuente ("es", "en"…)
+  const [extSubs, setExtSubs] = useState<{ label: string; lang: string; url: string }[]>([]);  // <track> en modo directo
   const itemRef = useRef<PlayItem | null>(null);
   itemRef.current = item;
   const [busy, setBusy] = useState(false);
@@ -79,6 +80,8 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
       const info = await api.startStream(url, forceFfmpeg, start, sub);
       if (info.mode === "ffmpeg") triedFfmpeg.current = true;
       setTracks({ audios: info.audios, subs: info.subs });
+      setExtSubs(info.mode === "direct" ? info.extSubs ?? [] : []);
+      if (info.note && lang && lang !== "es") setMsg(`Sin subtítulos: ${info.note}`);
       // reproducción directa: saltar al punto pedido; con ffmpeg el stream ya empieza ahí
       if (start > 0 && info.mode === "direct") v.addEventListener("loadedmetadata", () => { v.currentTime = start; }, { once: true });
       if (v.canPlayType("application/vnd.apple.mpegurl")) {
@@ -89,7 +92,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
         h.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) onError(url); });
       }
       await v.play().catch(() => {});
-      setMsg(info.mode === "ffmpeg" ? "En directo vía ffmpeg" : "En directo");
+      if (!(info.note && lang && lang !== "es")) setMsg(info.mode === "ffmpeg" ? (it?.kind === "vod" ? "Vía ffmpeg" : "En directo vía ffmpeg") : (it?.kind === "vod" ? "Reproducción directa" : "En directo"));
     } catch (e) {
       setMsg(String(e));
     } finally {
@@ -226,7 +229,52 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
     </div>
   );
 
-  const video = <video ref={videoRef} controls playsInline className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)} />;
+  const video = (
+    <video ref={videoRef} controls playsInline className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
+      {extSubs.map((t) => <track key={t.url} kind="subtitles" src={t.url} label={t.label} srcLang={t.lang} />)}
+    </video>
+  );
+
+  // ---- modo cine con película/serie: ficha y títulos relacionados en vez de la lista de canales ----
+  const vi = item?.kind === "vod" ? item.info : undefined;
+  const vodInfo = vi && (
+    <div className="space-y-3 p-3 text-sm">
+      {vi.genres.length > 0 && <div className="flex flex-wrap gap-1">{vi.genres.map((g) => <Badge key={g} variant="secondary">{g}</Badge>)}</div>}
+      {vi.plot && <p className="text-muted-foreground">{vi.plot}</p>}
+      {vi.director && <div><span className="text-muted-foreground">Dirección:</span> {vi.director}</div>}
+      {vi.cast.length > 0 && (
+        <div>
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Reparto</div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            {vi.cast.slice(0, 12).map((c) => (
+              <div key={c.name} className="flex min-w-0 items-center gap-2">
+                {c.pic ? <img src={c.pic} alt="" className="size-9 shrink-0 rounded-full object-cover" /> : <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">{c.name.split(" ").map((w) => w[0]).slice(0, 2).join("")}</div>}
+                <div className="min-w-0"><div className="truncate text-xs">{c.name}</div>{c.role && <div className="truncate text-[10px] text-muted-foreground">{c.role}</div>}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+  const vodRelated = vi && (
+    <div className="p-3">
+      {vi.related.length === 0 ? <div className="text-center text-sm text-muted-foreground">Sin títulos relacionados.</div> : (
+        <div className="grid grid-cols-3 gap-3">
+          {vi.related.map((r) => (
+            <div key={r.name + r.poster} className="group cursor-pointer" onClick={() => { setTheater(false); r.open(); }} title={r.name}>
+              <div className="relative aspect-[2/3] overflow-hidden rounded-md bg-muted">
+                {r.poster ? <img src={img(r.poster)} alt="" loading="lazy" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : null}
+                {r.rating > 0 && <span className="absolute right-1 top-1 rounded bg-black/70 px-1 text-[10px]">★ {r.rating.toFixed(1)}</span>}
+              </div>
+              <div className="mt-1 truncate text-xs">{r.name}</div>
+              {r.year && <div className="text-[10px] text-muted-foreground">{r.year}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   if (theater) {
     return (
@@ -262,7 +310,8 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
             {match && <div className="border-b"><Scoreboard m={match} /></div>}
             <MatchTabs m={match} state={matchState} fit="width" value={tab} onChange={setTab}
               before={[{ key: "program", label: "Programa", node: program, scroll: true }]}
-              after={[{ key: "channels", label: "Canales", node: channels, scroll: false }]} />
+              after={vi ? [{ key: "info", label: "Ficha", node: vodInfo, scroll: true }, { key: "related", label: "Relacionadas", node: vodRelated, scroll: true }]
+                        : [{ key: "channels", label: "Canales", node: channels, scroll: false }]} />
           </aside>
         )}
       </div>

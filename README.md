@@ -28,6 +28,12 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   en OpenSubtitles.com (clave de API + cuenta, en ⚙︎; prefiere "Spanish (LA)", código `ea`) y, como respaldo, en SubDL
   (clave gratuita). Se convierten a WebVTT, se guardan en `subs/` junto a la configuración y se añaden como pista
   "Español (Latino)" al HLS; con audio en inglés se activan solos.
+- **Películas MP4 sin convertir**: si el archivo es MP4 con H.264 (o HEVC `hvc1`) y audio AAC/AC3/EAC3/MP3, la app
+  no lo convierte: su servidor local lo reenvía tal cual con el User-Agent del proveedor y las peticiones de rango,
+  así que WebKit muestra la barra de tiempo real y el salto es instantáneo. Como máximo dos descargas simultáneas al
+  proveedor (las demás esperan). Los subtítulos externos van como `<track>`. El resto (MKV, DivX…) sigue por ffmpeg.
+- **Modo cine con películas y series**: el panel lateral muestra la ficha (géneros, sinopsis, dirección, reparto) y
+  los títulos relacionados en lugar de la lista de canales.
 - **Audio y subtítulos en películas y series**: antes de reproducir, ffprobe detecta todas las pistas; ffmpeg saca cada
   audio como rendition HLS (AAC se copia, el resto se convierte) y cada subtítulo de texto como WebVTT segmentado,
   y la app escribe la lista maestra. Se eligen con los botones bajo la sinopsis (también en pantalla completa). Los

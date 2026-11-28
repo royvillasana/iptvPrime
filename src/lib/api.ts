@@ -21,7 +21,11 @@ export interface PlayItem {
   /// idioma del audio de la fuente inicial ("es", "en"…) y datos para buscar subtítulos externos
   lang?: string;
   sub?: SubHint;
+  /// ficha para el panel lateral del modo cine (películas y series)
+  info?: VodInfo;
 }
+export interface RelatedItem { name: string; poster: string; year: string; rating: number; open: () => void }
+export interface VodInfo { plot: string; director: string; genres: string[]; cast: { name: string; role: string; pic: string }[]; related: RelatedItem[]; year: string; duration: string; rating: number }
 export interface AltSource { label: string; lang: string; url: string }
 export interface SubHint { kind: VodKind; tmdbId: string; season?: number; episode?: number; lang?: string }
 export interface Programme { start: number; stop: number; title: string; subtitle: string; desc: string; category: string }
@@ -37,7 +41,7 @@ export interface Status {
   lastUpdate: string | null; error: string | null; loading: boolean; ffmpeg: string | null; players: string[]; port: number;
 }
 export interface GridRow { key: number; name: string; group: string; logo: string; url: string; hasEpg: boolean; programmes: Programme[] }
-export interface StreamInfo { url: string; mode: "direct" | "ffmpeg"; audios: number; subs: number }
+export interface StreamInfo { url: string; mode: "direct" | "ffmpeg"; audios: number; subs: number; extSubs: { label: string; lang: string; url: string }[]; note: string }
 
 export const api = {
   status: () => invoke<Status>("get_status"),

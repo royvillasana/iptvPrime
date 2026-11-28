@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api, img, type PlayItem, type VodKind } from "@/lib/api";
+import { api, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
 import { Film, Languages, Loader2, Play, Search, Star, X } from "lucide-react";
 import { genreIcon, AllIcon } from "@/lib/icons";
 import { useFavs } from "@/lib/favs";
@@ -333,12 +333,18 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
   const poster = str(info?.movie_image || info?.cover) || item.poster;
   const rating = num(info?.rating) || item.rating;
 
+  // ficha resumida para el panel lateral del modo cine; las relacionadas abren su ficha (saliendo del modo cine)
+  const vodInfo = (): VodInfo => ({
+    plot, director, genres: splitList(genre), year: date, duration, rating,
+    cast: castPics.length > 0 ? castPics : cast.slice(0, 12).map((n) => ({ name: n, role: "", pic: "" })),
+    related: related.slice(0, 18).map((r) => ({ name: r.name.replace(/\s*\(\d{4}\)\s*$/, ""), poster: r.poster, year: r.year, rating: r.rating, open: () => onOpen(r) })),
+  });
   const playMovie = async () => {
     // todas las versiones (idiomas) como fuentes alternativas; la elegida va primera
     const alts = await Promise.all(item.versions.map(async (v) => ({ label: v.label, lang: v.lang, url: await api.vodUrl("movie", v.id, v.ext) })));
     const url = alts.find((_, i) => item.versions[i].id === ver.id)?.url ?? alts[0].url;
     onPlay({ kind: "vod", url, title: item.name, subtitle: [date, duration, genre].filter(Boolean).join(" · "), poster, plot, alts, lang: ver.lang,
-      sub: { kind: "movie", tmdbId: item.tmdbId } });
+      sub: { kind: "movie", tmdbId: item.tmdbId }, info: vodInfo() });
     onClose();
   };
   const playEpisode = async (ep: Raw) => {
@@ -353,7 +359,7 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
       alts.push({ label: v.label, lang: v.lang, url: v.id === ver.id ? url : await api.vodUrl("series", str(match.id), str(match.container_extension) || "mkv") });
     }
     onPlay({ kind: "vod", url, title: `${item.name} · T${str(ep.season)}E${str(ep.episode_num)}`, subtitle: str(ep.title), poster: str(epInfo.movie_image) || poster, plot: str(epInfo.plot) || plot, alts: alts.length > 1 ? alts : undefined,
-      lang: ver.lang, sub: { kind: "series", tmdbId: item.tmdbId, season: num(ep.season) || undefined, episode: num(ep.episode_num) || undefined } });
+      lang: ver.lang, sub: { kind: "series", tmdbId: item.tmdbId, season: num(ep.season) || undefined, episode: num(ep.episode_num) || undefined }, info: vodInfo() });
     onClose();
   };
 

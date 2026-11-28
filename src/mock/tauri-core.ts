@@ -18,7 +18,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   categories_now: () => [{ name: "Deportes", count: 30 }, { name: "Fútbol", count: 20 }],
   get_grid: () => channels.map((c) => ({ key: c.key, name: c.name, group: c.group, logo: c.logo, url: c.url, hasEpg: c.hasEpg, programmes: c.now ? [c.now, c.next] : [] })),
   get_channel: (a) => ({ ...channels[Number(a.key)], schedule: [channels[Number(a.key)].now, channels[Number(a.key)].next].filter(Boolean) }),
-  start_stream: (a) => ({ url: a.url, mode: "direct", audios: 0, subs: 0 }),
+  start_stream: (a) => ({ url: a.url, mode: "direct", audios: 0, subs: 0, extSubs: [], note: "" }),
   stop_stream: () => null,
   fav_lists: () => lists,
   fav_create: (a) => { lists.push({ id: "l" + Date.now(), name: String(a.name), items: [] }); return lists; },
