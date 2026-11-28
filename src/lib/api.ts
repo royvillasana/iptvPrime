@@ -71,8 +71,9 @@ export const api = {
   espn: (host: "site" | "web", path: string, query = "") => invoke<Record<string, unknown>>("espn", { host, path, query }),
   personPhoto: (name: string) => invoke<string>("person_photo", { name }),
   tmdb: (path: string, query = "") => invoke<Record<string, unknown>>("tmdb", { path, query }),
-  startStream: (url: string, forceFfmpeg = false, start = 0, sub: SubHint | null = null) => invoke<StreamInfo>("start_stream", { url, forceFfmpeg, start, sub }),
-  stopStream: () => invoke<void>("stop_stream"),
+  /// `slot`: 0 reproductor principal, 1 segundo canal (multivista); cada ranura tiene su propio ffmpeg
+  startStream: (url: string, forceFfmpeg = false, start = 0, sub: SubHint | null = null, slot = 0) => invoke<StreamInfo>("start_stream", { url, forceFfmpeg, start, sub, slot }),
+  stopStream: (slot: number | null = null) => invoke<void>("stop_stream", { slot }),
   openExternal: (url: string, appName: string) => invoke<void>("open_external", { url, appName }),
 };
 

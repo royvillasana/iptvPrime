@@ -7,13 +7,16 @@ import { Input } from "@/components/ui/input";
 import { Logo } from "./Logo";
 import { FavButton } from "./Favorites";
 import { TrackMenu } from "./TrackMenu";
+import { SecondPlayer } from "./SecondPlayer";
 import { MatchTabs, Scoreboard, useMatch } from "./MatchPanel";
 import { api, fmtTime, img, progress, type ChannelDetail, type ChannelView, type Filter, type PlayItem } from "@/lib/api";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, Search, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 
-export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onlyEpg }: {
+export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onlyEpg, second, onSecond, pickSecond, onPickSecond, onSwap }: {
   item: PlayItem | null; onClose: () => void; onSelect: (key: number) => void;
   players: string[]; ffmpeg: string | null; filter: Filter; onlyEpg: boolean;
+  /// multivista: segundo canal en directo, modo "elegir" e intercambio con el principal
+  second: number | null; onSecond: (key: number | null) => void; pickSecond: boolean; onPickSecond: (on: boolean) => void; onSwap: () => void;
 }) {
   const channelKey = item?.kind === "live" ? (item.key ?? null) : null;
   const vodKey = item?.kind === "vod" ? item.url ?? null : null;
@@ -64,6 +67,11 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const hlsRef = useRef<Hls | null>(null);
   const triedFfmpeg = useRef(false);
   const current = useRef<string | null>(null);
+  // multivista: qué panel suena (0 principal, 1 segundo); el otro va en silencio
+  const [audioSlot, setAudioSlot] = useState<0 | 1>(0);
+  const multi = second !== null;
+  useEffect(() => { if (!multi) setAudioSlot(0); }, [multi]);
+  useEffect(() => { const v = videoRef.current; if (v) v.muted = multi && audioSlot === 1; }, [multi, audioSlot]);
 
   const d = detail;
   const now = d?.now ?? null;
@@ -264,9 +272,26 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   );
 
   const video = (
-    <video ref={videoRef} controls playsInline className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
+    <video ref={videoRef} controls playsInline muted={multi && audioSlot === 1} className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
       {extSubs.map((t) => <track key={t.url} kind="subtitles" src={t.url} label={t.label} srcLang={t.lang} />)}
     </video>
+  );
+
+  // ---- multivista: botones del panel principal y segundo panel ----
+  const canMulti = isLive && channelKey !== null;
+  const multiButtons = canMulti && (multi ? (
+    <Button size="icon" variant="secondary" onClick={() => setAudioSlot(0)} title={audioSlot === 0 ? "Audio activo en este canal" : "Oír este canal"}>{audioSlot === 0 ? <Volume2 /> : <VolumeX />}</Button>
+  ) : (
+    <Button size="icon" variant={pickSecond ? "default" : "secondary"} onClick={() => onPickSecond(!pickSecond)} title={pickSecond ? "Cancelar" : "Ver otro canal a la vez"}><SquareSplitHorizontal /></Button>
+  ));
+  const pickBanner = pickSecond && (
+    <div className="pointer-events-none absolute inset-x-0 top-12 flex justify-center">
+      <span className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground">Elige el segundo canal en la lista</span>
+    </div>
+  );
+  const secondPanel = multi && second !== null && (
+    <SecondPlayer key={second} channelKey={second} audio={audioSlot === 1} ffmpeg={ffmpeg} theater={theater}
+      onAudio={() => setAudioSlot(1)} onSwap={() => { setAudioSlot((a) => (a === 0 ? 1 : 0)); onSwap(); }} onClose={() => onSecond(null)} />
   );
 
   // ---- modo cine con película/serie: ficha y títulos relacionados en vez de la lista de canales ----
@@ -313,10 +338,17 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   if (theater) {
     return (
       <div className="fixed inset-0 z-50 flex bg-black">
-        <div className="relative min-w-0 flex-1" onMouseMove={pokeOsd} onMouseLeave={() => setOsd(false)}>
-          {video}
+        {/* el <video> principal queda siempre a la misma profundidad (raíz > div > div > video) para que React no lo vuelva a montar al cambiar de disposición */}
+        <div className={`relative min-w-0 flex-1 ${multi ? "grid grid-cols-2 items-center bg-black" : ""}`} onMouseMove={pokeOsd} onMouseLeave={() => setOsd(false)}>
+          <div className="relative h-full min-w-0">
+            {video}
+            {multi && multiButtons && <div className="absolute left-1/2 top-2 -translate-x-1/2 opacity-70 transition-opacity hover:opacity-100">{multiButtons}</div>}
+          </div>
+          {secondPanel}
+          {pickBanner}
           {!sidebar && (
             <div className="absolute right-0 top-1/2 flex -translate-y-1/2 flex-col gap-1 rounded-l-md bg-black/50 p-1 opacity-60 transition-opacity hover:opacity-100">
+              {!multi && multiButtons}
               <Button size="icon" variant="secondary" onClick={() => setSidebar(true)} title="Panel (L)"><ChevronLeft /></Button>
               <Button size="icon" variant="secondary" onClick={() => setTheater(false)} title="Salir (Esc)"><Minimize2 /></Button>
             </div>
@@ -336,6 +368,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
             <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
               <span>Esc sale · L oculta el panel · ↑ ↓ cambian de canal</span>
               <div className="flex gap-1">
+                {!multi && canMulti && <Button size="icon" variant={pickSecond ? "default" : "ghost"} onClick={() => onPickSecond(!pickSecond)} title={pickSecond ? "Cancelar" : "Ver otro canal a la vez"}><SquareSplitHorizontal /></Button>}
                 <Button size="icon" variant="ghost" onClick={() => setSidebar(false)} title="Ocultar panel (L)"><ChevronRight /></Button>
                 <Button size="icon" variant="ghost" onClick={() => setTheater(false)} title="Salir (Esc)"><Minimize2 /></Button>
               </div>
@@ -353,13 +386,18 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   }
 
   return (
-    <div className="grid h-[48vh] grid-cols-2 gap-4 border-b px-4 py-3">
-      <div className="relative min-h-0">
-        {video}
-        <div className="absolute right-2 top-2 flex gap-1 opacity-70 transition-opacity hover:opacity-100">
-          <Button size="icon" variant="secondary" onClick={() => setTheater(true)} title="Pantalla completa"><Maximize2 /></Button>
-          <Button size="icon" variant="secondary" onClick={onClose} title="Cerrar"><X /></Button>
+    <div className={`grid h-[48vh] gap-4 border-b px-4 py-3 ${multi ? "grid-cols-[3fr_2fr]" : "grid-cols-2"}`}>
+      <div className={`relative min-h-0 ${multi ? "grid grid-cols-2 gap-2" : ""}`}>
+        <div className="relative min-h-0">
+          {video}
+          {pickBanner}
+          <div className="absolute left-1/2 top-2 flex -translate-x-1/2 gap-1 opacity-70 transition-opacity hover:opacity-100">
+            {multiButtons}
+            <Button size="icon" variant="secondary" onClick={() => setTheater(true)} title="Pantalla completa"><Maximize2 /></Button>
+            <Button size="icon" variant="secondary" onClick={onClose} title="Cerrar"><X /></Button>
+          </div>
         </div>
+        {secondPanel}
       </div>
       <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border">
         <div className="border-b px-3 py-2">{header}</div>

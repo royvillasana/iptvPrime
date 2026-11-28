@@ -80,7 +80,20 @@ export default function App() {
     await refreshMeta(); search(); setRefreshKey((k) => k + 1);
   }
 
-  const openLive = (key: number) => setPlaying({ kind: "live", key });
+  // multivista: segundo canal en directo y modo "elegir" (el siguiente canal que se abra va al segundo panel)
+  const [second, setSecond] = useState<number | null>(null);
+  const [pickSecond, setPickSecond] = useState(false);
+  const openLive = (key: number) => {
+    if (pickSecond && playing?.kind === "live" && key !== playing.key) { setSecond(key); setPickSecond(false); return; }
+    setPickSecond(false);
+    if (key === second) setSecond(null);
+    setPlaying({ kind: "live", key });
+  };
+  const closePlayer = () => { setPlaying(null); setSecond(null); setPickSecond(false); };
+  const swapSecond = () => {
+    if (second === null || playing?.kind !== "live" || playing.key === undefined) return;
+    const k = playing.key; setPlaying({ kind: "live", key: second }); setSecond(k);
+  };
   const items = mode === "later" ? laterItems : nowItems;
   const empty = !searching && items.length === 0;
   const activeFilters = Object.values(filter).filter(Boolean);
@@ -148,7 +161,8 @@ export default function App() {
         {status?.error && <span className="text-red-400">Error: {status.error}</span>}
       </div>
 
-      <NowPanel item={playing} onClose={() => setPlaying(null)} onSelect={openLive}
+      <NowPanel item={playing} onClose={closePlayer} onSelect={openLive}
+        second={playing?.kind === "live" ? second : null} onSecond={setSecond} pickSecond={pickSecond} onPickSecond={setPickSecond} onSwap={swapSecond}
         players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />
 
       <div className="flex min-h-0 flex-1">
@@ -167,7 +181,7 @@ export default function App() {
               : nowItems.map((v) => <ChannelCard key={v.key} v={v} onOpen={openLive} />)}
           </main>
         )}
-        {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={setPlaying} tmdb={!!status?.config.tmdbKey} />}
+        {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={(it) => { setSecond(null); setPickSecond(false); setPlaying(it); }} tmdb={!!status?.config.tmdbKey} />}
       </div>
 
       {status && (

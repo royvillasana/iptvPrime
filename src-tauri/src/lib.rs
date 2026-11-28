@@ -167,7 +167,8 @@ pub struct AppState {
     store: Mutex<Store>,
     config: Mutex<Config>,
     loading: AtomicBool,
-    player: Mutex<Option<Child>>,
+    /// ffmpeg por ranura: 0 = reproductor principal, 1 = segundo canal (multivista)
+    players: Mutex<HashMap<u8, Child>>,
     hls_dir: PathBuf,
     port: u16,
     config_path: PathBuf,
@@ -845,10 +846,15 @@ fn kill_tree(child: &mut Child) {
     std::thread::sleep(Duration::from_millis(100));
 }
 
-fn stop_player(state: &AppState) {
-    if let Some(mut child) = state.player.lock().unwrap().take() {
+fn stop_player(state: &AppState, slot: u8) {
+    if let Some(mut child) = state.players.lock().unwrap().remove(&slot) {
         kill_tree(&mut child);
     }
+}
+
+/// Carpeta HLS de una ranura (cada ranura tiene la suya para que arrancar una no borre la otra).
+fn slot_dir(state: &AppState, slot: u8) -> PathBuf {
+    state.hls_dir.join(format!("s{slot}"))
 }
 
 /// Al arrancar: elimina ffmpeg de instancias anteriores que sigan escribiendo en nuestra carpeta HLS.
@@ -1844,10 +1850,11 @@ fn friendly_ffmpeg_error(log: &str) -> String {
 /// Usa UNA sola conexión al proveedor: el códec se detecta leyendo la salida de ffmpeg y,
 /// si es HEVC sin la etiqueta hvc1 que WebKit necesita, se relanza etiquetado.
 #[tauri::command]
-async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Option<f64>, sub: Option<SubHint>) -> Result<StreamInfo, String> {
+async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Option<f64>, sub: Option<SubHint>, slot: Option<u8>) -> Result<StreamInfo, String> {
     let start = start.unwrap_or(0.0).max(0.0);
+    let slot = slot.unwrap_or(0).min(1);
     let state = app.state::<AppState>();
-    stop_player(&state);
+    stop_player(&state, slot);
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("La URL del canal no es http(s)".into());
     }
@@ -1893,7 +1900,7 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
             let video_ok = p.video == "h264" || (p.video == "hevc" && p.video_tag == "hvc1");
             let audio_ok = !p.audio.is_empty() && p.audio.iter().all(|a| matches!(a.codec.as_str(), "aac" | "mp3" | "ac3" | "eac3" | "alac"));
             if video_ok && audio_ok {
-                let hls_dir = state.hls_dir.clone();
+                let hls_dir = slot_dir(&state, slot);
                 let _ = std::fs::remove_dir_all(&hls_dir); let _ = std::fs::create_dir_all(&hls_dir);
                 let hex: String = url.bytes().map(|b| format!("{b:02x}")).collect();
                 return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/vod/{hex}", state.port), mode: "direct".into(),
@@ -1906,7 +1913,7 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
         _ => (0, 0),
     };
     let ffmpeg = ffmpeg_opt.ok_or("ffmpeg no está instalado. Instálalo con: brew install ffmpeg")?;
-    let dir = state.hls_dir.clone();
+    let dir = slot_dir(&state, slot);
     let multi = probe.as_ref().map(|p| !p.audio.is_empty()).unwrap_or(false);
     // listas que deben tener ya un segmento antes de entregar la URL al reproductor
     // (la maestra referencia la de vídeo y la de cada audio: si falta una, WebKit falla)
@@ -1956,14 +1963,17 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Op
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        *state.player.lock().unwrap() = Some(child);
-        return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/{}", state.port, entry), mode: "ffmpeg".into(), audios: n_audios, subs: n_subs, ext_subs: vec![], note: note.clone() });
+        state.players.lock().unwrap().insert(slot, child);
+        return Ok(StreamInfo { url: format!("http://127.0.0.1:{}/s{slot}/{}", state.port, entry), mode: "ffmpeg".into(), audios: n_audios, subs: n_subs, ext_subs: vec![], note: note.clone() });
     }
 }
 
 #[tauri::command]
-fn stop_stream(state: State<'_, AppState>) {
-    stop_player(&state);
+fn stop_stream(state: State<'_, AppState>, slot: Option<u8>) {
+    match slot {
+        Some(s) => stop_player(&state, s),
+        None => { stop_player(&state, 0); stop_player(&state, 1); }
+    }
 }
 
 #[tauri::command]
@@ -2005,7 +2015,7 @@ pub fn run() {
                 store: Mutex::new(Store::default()),
                 config: Mutex::new(config),
                 loading: AtomicBool::new(false),
-                player: Mutex::new(None),
+                players: Mutex::new(HashMap::new()),
                 hls_dir, port, config_path,
                 api_cache: Mutex::new(HashMap::new()),
                 favs: Mutex::new(favs),
@@ -2038,7 +2048,7 @@ pub fn run() {
         .expect("error al iniciar Guía IPTV")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
-                stop_player(&app.state::<AppState>());
+                { let st = app.state::<AppState>(); stop_player(&st, 0); stop_player(&st, 1); }
             }
         });
 }

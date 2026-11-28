@@ -35,6 +35,11 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
 - **Modo cine con películas y series**: el panel lateral muestra la ficha (géneros, sinopsis, dirección, reparto) y
   los títulos relacionados en lugar de la lista de canales. La tarjeta con el canal y el programa se muestra al cargar
   y al mover el ratón, y se oculta a los 3 s como los controles del vídeo.
+- **Multivista (dos canales a la vez)**: el botón de dividir del reproductor pone el panel en modo "elegir" y el
+  siguiente canal que abras se carga en un segundo panel, al lado del principal (también en modo cine). Solo uno de
+  los dos suena: el botón de altavoz de cada panel le pasa el audio. Se pueden intercambiar y cerrar el segundo.
+  Límite de dos canales porque el proveedor admite dos conexiones; cada panel tiene su propio ffmpeg y carpeta HLS
+  (`guia-iptv-hls/s0` y `s1`), y abrir una película cierra el segundo panel.
 - **Clasificación con escudos**: la tabla de posiciones del partido muestra el escudo de cada equipo (ESPN).
 - **Menús Audio y Subtítulos** bajo la sinopsis: el de audio lista las pistas del archivo y las otras versiones
   (idiomas) del título; el de subtítulos, las pistas internas y las externas, con ajuste de desfase (±0,1 s, ±1 s)
