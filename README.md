@@ -20,6 +20,14 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
 - **Fecha de estreno**: las listas del proveedor no la traen, así que la app pide la ficha de cada título en segundo
   plano (4 a la vez), la guarda en `vod_meta.json` junto a la configuración y la fusiona en las listas. Las series toman
   la fecha del primer episodio. Mientras se completa, aparece "Fechas N/total" junto al orden.
+- **Una ficha por título**: las versiones del mismo título en distintos idiomas (categorías ESPAÑA/ENGLISH del
+  proveedor, mismo `tmdb_id` o mismo nombre) se juntan en una sola ficha con chips de idioma. Al reproducir, el idioma
+  aparece como una pista de audio más: cambiarlo salta a la otra versión siguiendo en el mismo punto (ffmpeg arranca
+  con `-ss`). En series se empareja el mismo episodio (temporada y número) de cada versión.
+- **Subtítulos en español para audio en otro idioma**: si el archivo no trae subtítulos en español, la app los busca
+  en OpenSubtitles.com (clave de API + cuenta, en ⚙︎; prefiere "Spanish (LA)", código `ea`) y, como respaldo, en SubDL
+  (clave gratuita). Se convierten a WebVTT, se guardan en `subs/` junto a la configuración y se añaden como pista
+  "Español (Latino)" al HLS; con audio en inglés se activan solos.
 - **Audio y subtítulos en películas y series**: antes de reproducir, ffprobe detecta todas las pistas; ffmpeg saca cada
   audio como rendition HLS (AAC se copia, el resto se convierte) y cada subtítulo de texto como WebVTT segmentado,
   y la app escribe la lista maestra. Se eligen con los botones bajo la sinopsis (también en pantalla completa). Los

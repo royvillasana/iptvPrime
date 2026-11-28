@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export interface Config { m3uUrl: string; epgUrl: string; refreshMinutes: number; userAgent: string; tmdbKey: string }
+export interface Config {
+  m3uUrl: string; epgUrl: string; refreshMinutes: number; userAgent: string; tmdbKey: string;
+  osKey: string; osUser: string; osPass: string; subdlKey: string;
+}
 export interface Filter { group: string; country: string; sport: string; network: string; list: string }
 export const EMPTY_FILTER: Filter = { group: "", country: "", sport: "", network: "", list: "" };
 export interface FavItem { kind: "live" | "movie" | "series"; id: string; name: string; icon: string; ext: string }
@@ -13,7 +16,14 @@ export interface PlayItem {
   key?: number;            // canal en directo
   url?: string;            // película o episodio
   title?: string; subtitle?: string; poster?: string; plot?: string;
+  /// versiones del mismo título en otros idiomas (la actual incluida): se ofrecen como pistas de audio
+  alts?: AltSource[];
+  /// idioma del audio de la fuente inicial ("es", "en"…) y datos para buscar subtítulos externos
+  lang?: string;
+  sub?: SubHint;
 }
+export interface AltSource { label: string; lang: string; url: string }
+export interface SubHint { kind: VodKind; tmdbId: string; season?: number; episode?: number; lang?: string }
 export interface Programme { start: number; stop: number; title: string; subtitle: string; desc: string; category: string }
 export interface ChannelView {
   key: number; name: string; group: string; logo: string; url: string; hasEpg: boolean; sport: string;
@@ -56,7 +66,7 @@ export const api = {
   espn: (host: "site" | "web", path: string, query = "") => invoke<Record<string, unknown>>("espn", { host, path, query }),
   personPhoto: (name: string) => invoke<string>("person_photo", { name }),
   tmdb: (path: string, query = "") => invoke<Record<string, unknown>>("tmdb", { path, query }),
-  startStream: (url: string, forceFfmpeg = false) => invoke<StreamInfo>("start_stream", { url, forceFfmpeg }),
+  startStream: (url: string, forceFfmpeg = false, start = 0, sub: SubHint | null = null) => invoke<StreamInfo>("start_stream", { url, forceFfmpeg, start, sub }),
   stopStream: () => invoke<void>("stop_stream"),
   openExternal: (url: string, appName: string) => invoke<void>("open_external", { url, appName }),
 };

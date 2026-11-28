@@ -29,6 +29,16 @@ pub struct Config {
     pub user_agent: String,
     #[serde(default)]
     pub tmdb_key: String,
+    /// OpenSubtitles.com (opcional): clave de API y cuenta para descargar subtítulos (prefiere español latino)
+    #[serde(default)]
+    pub os_key: String,
+    #[serde(default)]
+    pub os_user: String,
+    #[serde(default)]
+    pub os_pass: String,
+    /// SubDL (opcional): clave de API gratuita, respaldo de subtítulos en español
+    #[serde(default)]
+    pub subdl_key: String,
 }
 fn default_refresh() -> u64 {
     180
@@ -38,7 +48,7 @@ fn default_ua() -> String {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { m3u_url: String::new(), epg_url: String::new(), refresh_minutes: 180, user_agent: default_ua(), tmdb_key: String::new() }
+        Self { m3u_url: String::new(), epg_url: String::new(), refresh_minutes: 180, user_agent: default_ua(), tmdb_key: String::new(), os_key: String::new(), os_user: String::new(), os_pass: String::new(), subdl_key: String::new() }
     }
 }
 
@@ -1340,7 +1350,7 @@ pub struct Track { pub idx: usize, pub codec: String, pub lang: String, pub titl
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Probe { pub video: String, pub audio: Vec<Track>, pub subs: Vec<Track> }
+pub struct Probe { pub video: String, pub audio: Vec<Track>, pub subs: Vec<Track>, pub duration: f64 }
 
 /// Códecs de subtítulos de texto que ffmpeg puede convertir a WebVTT (los de imagen, PGS/DVD, no).
 fn is_text_sub(codec: &str) -> bool {
@@ -1353,11 +1363,12 @@ fn probe_tracks(ffmpeg: &Path, url: &str, ua: &str) -> Option<Probe> {
     if !ffprobe.is_file() { return None; }
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-user_agent", if ua.is_empty() { "Mozilla/5.0" } else { ua },
-               "-show_entries", "stream=index,codec_type,codec_name,channels:stream_tags=language,title",
+               "-show_entries", "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title",
                "-of", "json", url])
         .stdin(Stdio::null()).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let mut p = Probe::default();
+    p.duration = json_str(&v["format"]["duration"]).parse().unwrap_or(0.0);
     for st in v["streams"].as_array()? {
         let kind = st["codec_type"].as_str().unwrap_or("");
         let codec = st["codec_name"].as_str().unwrap_or("").to_string();
@@ -1404,7 +1415,7 @@ fn track_name(t: &Track, fallback: &str) -> String {
 fn track_lang(t: &Track) -> String { t.lang.trim().to_lowercase() }
 
 /// Escribe la lista maestra HLS con las pistas de audio alternativas y los subtítulos WebVTT.
-fn write_master(dir: &Path, probe: &Probe) -> std::io::Result<()> {
+fn write_master(dir: &Path, probe: &Probe, ext: &[ExtSub], start: f64) -> std::io::Result<()> {
     let mut m = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
     for (i, a) in probe.audio.iter().enumerate() {
         let lang = track_lang(a);
@@ -1421,14 +1432,221 @@ fn write_master(dir: &Path, probe: &Probe) -> std::io::Result<()> {
             if lang.is_empty() { String::new() } else { format!("LANGUAGE=\"{lang}\",") },
             s.idx));
     }
+    // subtítulos externos: un único "segmento" WebVTT que cubre toda la duración (desplazado si se empezó a mitad)
+    let dur = (probe.duration - start).max(60.0) + 5.0;
+    for (i, e) in ext.iter().enumerate() {
+        let text = std::fs::read_to_string(&e.path).unwrap_or_default();
+        let vtt = if start > 0.5 { to_vtt(&text, -start) } else { text };
+        std::fs::write(dir.join(format!("ext_{i}.vtt")), vtt)?;
+        std::fs::write(dir.join(format!("ext_{i}.m3u8")), format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:{:.3},\next_{i}.vtt\n#EXT-X-ENDLIST\n", dur.ceil() as u64, dur))?;
+        m.push_str(&format!("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"{}\",LANGUAGE=\"{}\",DEFAULT=NO,AUTOSELECT=NO,URI=\"ext_{i}.m3u8\"\n", e.label.replace('"', "'"), e.lang));
+    }
     m.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=12000000,AUDIO=\"aud\"{}\nstream_0.m3u8\n",
-        if subs.is_empty() { "" } else { ",SUBTITLES=\"sub\"" }));
+        if subs.is_empty() && ext.is_empty() { "" } else { ",SUBTITLES=\"sub\"" }));
     std::fs::write(dir.join("index.m3u8"), m)
+}
+
+// ---------- subtítulos externos (OpenSubtitles.com / SubDL) ----------
+
+/// Qué título se va a reproducir, para buscarle subtítulos fuera del archivo.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubHint { pub kind: String, pub tmdb_id: String, pub season: Option<u32>, pub episode: Option<u32>, #[serde(default)] pub lang: String }
+
+#[derive(Clone, Debug)]
+pub struct ExtSub { pub label: String, pub lang: String, pub path: PathBuf }
+
+const OS_API: &str = "https://api.opensubtitles.com/api/v1";
+const APP_UA: &str = "GuiaIPTV v1.0";
+
+/// SRT (o VTT) → WebVTT, desplazando los tiempos `shift` segundos (negativo al empezar a mitad de película).
+fn to_vtt(text: &str, shift: f64) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    let ts = |h: &str, m: &str, s: &str, ms: &str| -> f64 {
+        h.parse::<f64>().unwrap_or(0.0) * 3600.0 + m.parse::<f64>().unwrap_or(0.0) * 60.0 + s.parse::<f64>().unwrap_or(0.0) + ms.parse::<f64>().unwrap_or(0.0) / 1000.0
+    };
+    let fmt = |t: f64| -> String { let t = t.max(0.0); format!("{:02}:{:02}:{:06.3}", (t / 3600.0) as u64, ((t % 3600.0) / 60.0) as u64, t % 60.0) };
+    let mut out = String::from("WEBVTT\n\n");
+    let mut block: Vec<String> = Vec::new();
+    let flush = |block: &mut Vec<String>, out: &mut String| {
+        if block.is_empty() { return; }
+        // buscar la línea de tiempos dentro del bloque
+        let ti = block.iter().position(|l| l.contains("-->"));
+        if let Some(ti) = ti {
+            let line = block[ti].replace(',', ".");
+            let parts: Vec<&str> = line.split("-->").collect();
+            if parts.len() == 2 {
+                let parse = |p: &str| -> Option<f64> {
+                    let p = p.trim().split_whitespace().next()?;
+                    let segs: Vec<&str> = p.split(':').collect();
+                    let (h, m, rest) = match segs.len() { 3 => (segs[0], segs[1], segs[2]), 2 => ("0", segs[0], segs[1]), _ => return None };
+                    let (sec, ms) = rest.split_once('.').unwrap_or((rest, "0"));
+                    Some(ts(h, m, sec, &format!("{:0<3}", ms)[..3]))
+                };
+                if let (Some(a), Some(b)) = (parse(parts[0]), parse(parts[1])) {
+                    let (a, b) = (a + shift, b + shift);
+                    if b > 0.0 {
+                        let text: Vec<&str> = block[ti + 1..].iter().map(|l| l.as_str()).collect();
+                        if !text.is_empty() {
+                            out.push_str(&format!("{} --> {}\n{}\n\n", fmt(a), fmt(b), text.join("\n")));
+                        }
+                    }
+                }
+            }
+        }
+        block.clear();
+    };
+    for raw in text.lines() {
+        let l = raw.trim_end_matches('\r');
+        if l.trim().is_empty() { flush(&mut block, &mut out); } else if l.starts_with("WEBVTT") || l.starts_with("NOTE") { continue; } else { block.push(l.to_string()); }
+    }
+    flush(&mut block, &mut out);
+    out
+}
+
+fn sub_cache_name(h: &SubHint, code: &str) -> String {
+    format!("{}-{}-{}-{}-{}.vtt", h.kind, h.tmdb_id, h.season.unwrap_or(0), h.episode.unwrap_or(0), code)
+}
+
+fn looks_latino(s: &str) -> bool {
+    let l = s.to_lowercase();
+    l.contains("latino") || l.contains("latin") || l.contains("es-419") || l.contains("es_419") || l.contains("neutro") || l.contains("mexic") || l.contains("argent")
+}
+
+/// OpenSubtitles.com: devuelve (código, file_id, release) del mejor subtítulo por idioma pedido.
+async fn os_search(cfg: &Config, h: &SubHint, langs: &str) -> Result<Vec<(String, i64, String)>, String> {
+    let client = reqwest::Client::builder().user_agent(APP_UA).timeout(Duration::from_secs(25)).build().map_err(|e| e.to_string())?;
+    let mut q = vec![("languages", langs.to_string()), ("order_by", "download_count".into()), ("order_direction", "desc".into())];
+    if h.kind == "series" {
+        q.push(("parent_tmdb_id", h.tmdb_id.clone()));
+        if let Some(s) = h.season { q.push(("season_number", s.to_string())); }
+        if let Some(e) = h.episode { q.push(("episode_number", e.to_string())); }
+    } else { q.push(("tmdb_id", h.tmdb_id.clone())); }
+    let res = client.get(format!("{OS_API}/subtitles")).query(&q).header("Api-Key", &cfg.os_key).send().await.map_err(|e| e.to_string())?;
+    if !res.status().is_success() { return Err(format!("OpenSubtitles HTTP {}", res.status().as_u16())); }
+    let v: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    let mut best: HashMap<String, (i64, String, i64)> = HashMap::new(); // lang → (file_id, release, score)
+    for d in v["data"].as_array().cloned().unwrap_or_default() {
+        let a = &d["attributes"];
+        let lang = json_str(&a["language"]).to_lowercase();
+        let file_id = a["files"][0]["file_id"].as_i64().unwrap_or(0);
+        if file_id == 0 { continue; }
+        let mut score = a["download_count"].as_i64().unwrap_or(0);
+        if a["from_trusted"].as_bool().unwrap_or(false) { score += 500; }
+        if a["ai_translated"].as_bool().unwrap_or(false) || a["machine_translated"].as_bool().unwrap_or(false) { score -= 10_000; }
+        let release = json_str(&a["release"]);
+        if lang == "es" && looks_latino(&release) { score += 300; }
+        match best.get(&lang) { Some((_, _, s)) if *s >= score => {}, _ => { best.insert(lang, (file_id, release, score)); } }
+    }
+    Ok(best.into_iter().map(|(l, (f, r, _))| (l, f, r)).collect())
+}
+
+async fn os_download(cfg: &Config, file_id: i64) -> Result<String, String> {
+    let client = reqwest::Client::builder().user_agent(APP_UA).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let login: serde_json::Value = client.post(format!("{OS_API}/login")).header("Api-Key", &cfg.os_key)
+        .json(&serde_json::json!({ "username": cfg.os_user, "password": cfg.os_pass })).send().await.map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    let token = json_str(&login["token"]);
+    if token.is_empty() { return Err(format!("OpenSubtitles: no se pudo iniciar sesión ({})", json_str(&login["message"]))); }
+    let dl: serde_json::Value = client.post(format!("{OS_API}/download")).header("Api-Key", &cfg.os_key).bearer_auth(&token)
+        .json(&serde_json::json!({ "file_id": file_id, "sub_format": "srt" })).send().await.map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    let link = json_str(&dl["link"]);
+    if link.is_empty() { return Err(format!("OpenSubtitles: {}", json_str(&dl["message"]))); }
+    client.get(&link).send().await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())
+}
+
+/// SubDL: busca subtítulos en español y devuelve (url zip, nombre) ordenados con los "latino" primero.
+async fn subdl_search(cfg: &Config, h: &SubHint) -> Result<Vec<(String, String)>, String> {
+    let client = reqwest::Client::builder().user_agent(APP_UA).timeout(Duration::from_secs(25)).build().map_err(|e| e.to_string())?;
+    let mut q = vec![("api_key", cfg.subdl_key.clone()), ("tmdb_id", h.tmdb_id.clone()), ("languages", "ES".into()), ("subs_per_page", "30".into()),
+                     ("type", if h.kind == "series" { "tv".into() } else { "movie".into() })];
+    if let Some(s) = h.season { q.push(("season_number", s.to_string())); }
+    if let Some(e) = h.episode { q.push(("episode_number", e.to_string())); }
+    let v: serde_json::Value = client.get("https://api.subdl.com/api/v1/subtitles").query(&q).send().await.map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    if !v["status"].as_bool().unwrap_or(false) { return Err(format!("SubDL: {}", json_str(&v["error"]))); }
+    let mut list: Vec<(String, String, i32)> = v["subtitles"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| {
+        let url = json_str(&s["url"]); if url.is_empty() { return None; }
+        let name = format!("{} {}", json_str(&s["release_name"]), json_str(&s["name"]));
+        let mut score = 0; if looks_latino(&name) { score += 10; } if s["hi"].as_bool().unwrap_or(false) { score -= 1; }
+        if h.kind == "series" && s["full_season"].as_bool().unwrap_or(false) { score -= 5; }
+        Some((url, name, score))
+    }).collect();
+    list.sort_by(|a, b| b.2.cmp(&a.2));
+    Ok(list.into_iter().map(|(u, n, _)| (u, n)).collect())
+}
+
+async fn subdl_download(url: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder().user_agent(APP_UA).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let bytes = client.get(format!("https://dl.subdl.com{url}")).send().await.map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("zip: {e}"))?;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+            let name = f.name().to_lowercase();
+            if name.ends_with(".srt") || name.ends_with(".vtt") {
+                let mut buf = Vec::new(); std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| e.to_string())?;
+                return Ok(String::from_utf8_lossy(&buf).to_string());
+            }
+        }
+        Err("El zip no contiene .srt".into())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Busca subtítulos en español para el título (latino primero): caché en disco, OpenSubtitles y después SubDL.
+async fn fetch_external_subs(cfg: &Config, h: &SubHint, cache: &Path) -> Vec<ExtSub> {
+    let _ = std::fs::create_dir_all(cache);
+    let mut out: Vec<ExtSub> = Vec::new();
+    let label_of = |code: &str| if code == "ea" { "Español (Latino)" } else if code == "subdl-lat" { "Español (Latino · SubDL)" } else if code == "subdl" { "Español (SubDL)" } else { "Español" };
+    // 1) caché
+    for code in ["ea", "es", "subdl-lat", "subdl"] {
+        let p = cache.join(sub_cache_name(h, code));
+        if p.is_file() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); }
+    }
+    if out.iter().any(|s| s.label.contains("Latino")) { return out; }
+    // 2) OpenSubtitles (ea = español latino, es = español)
+    if !cfg.os_key.is_empty() && !cfg.os_user.is_empty() {
+        match os_search(cfg, h, "ea,es").await {
+            Ok(found) => {
+                for code in ["ea", "es"] {
+                    if out.iter().any(|s| s.path.ends_with(sub_cache_name(h, code))) { continue; }
+                    if let Some((_, file_id, _)) = found.iter().find(|(l, _, _)| l == code) {
+                        match os_download(cfg, *file_id).await {
+                            Ok(text) => { let p = cache.join(sub_cache_name(h, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
+                            Err(e) => eprintln!("subtítulos: {e}"),
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("subtítulos: {e}"),
+        }
+    }
+    if out.iter().any(|s| s.label.contains("Latino")) { return out; }
+    // 3) SubDL (español genérico; se prefieren los marcados como latino)
+    if !cfg.subdl_key.is_empty() {
+        match subdl_search(cfg, h).await {
+            Ok(list) => {
+                if let Some((url, name)) = list.first() {
+                    let code = if looks_latino(name) { "subdl-lat" } else { "subdl" };
+                    if !out.iter().any(|s| s.path.ends_with(sub_cache_name(h, code))) {
+                        match subdl_download(url).await {
+                            Ok(text) => { let p = cache.join(sub_cache_name(h, code)); if std::fs::write(&p, to_vtt(&text, 0.0)).is_ok() { out.push(ExtSub { label: label_of(code).into(), lang: "es".into(), path: p }); } }
+                            Err(e) => eprintln!("subtítulos: {e}"),
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("subtítulos: {e}"),
+        }
+    }
+    out
 }
 
 /// Lanza ffmpeg remuxeando la URL a HLS fMP4 en `dir`. Devuelve el proceso y un buffer con su stderr.
 /// Con `probe` (VOD) saca todas las pistas de audio como renditions y cada subtítulo de texto como WebVTT.
-fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod: bool, probe: Option<&Probe>) -> Result<(Child, std::sync::Arc<Mutex<String>>), String> {
+fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod: bool, probe: Option<&Probe>, start: f64, ext: &[ExtSub]) -> Result<(Child, std::sync::Arc<Mutex<String>>), String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // /bin/sh lanza ffmpeg en su propio grupo de procesos y lo mata si la app (pid) desaparece,
@@ -1440,8 +1658,10 @@ fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod:
     cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
               "-user_agent", if ua.is_empty() { "Mozilla/5.0" } else { ua },
               "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-              "-fflags", "+genpts+discardcorrupt",
-              "-i", url, "-dn"]);
+              "-fflags", "+genpts+discardcorrupt"]);
+    // VOD: empezar en un punto concreto (p. ej. al cambiar de idioma se sigue donde se iba)
+    if vod && start > 0.5 { cmd.arg("-ss").arg(format!("{start:.3}")); }
+    cmd.args(["-i", url, "-dn"]);
     match probe.filter(|p| vod && !p.audio.is_empty()) {
         Some(p) => {
             // vídeo + todas las pistas de audio (AAC se copia; el resto se convierte a AAC estéreo)
@@ -1472,7 +1692,7 @@ fn spawn_ffmpeg(ffmpeg: &Path, url: &str, dir: &Path, hvc1: bool, ua: &str, vod:
                           "-segment_list_type", "m3u8", "-segment_list_size", "0", "-segment_list"]).arg(&list)
                    .arg(dir.join(format!("sub_{}_%05d.vtt", s.idx)));
             }
-            let _ = write_master(dir, p);
+            let _ = write_master(dir, p, ext, start);
         }
         None => {
             cmd.args(["-sn", "-c:v", "copy"]);
@@ -1525,7 +1745,8 @@ fn friendly_ffmpeg_error(log: &str) -> String {
 /// Usa UNA sola conexión al proveedor: el códec se detecta leyendo la salida de ffmpeg y,
 /// si es HEVC sin la etiqueta hvc1 que WebKit necesita, se relanza etiquetado.
 #[tauri::command]
-async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result<StreamInfo, String> {
+async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool, start: Option<f64>, sub: Option<SubHint>) -> Result<StreamInfo, String> {
+    let start = start.unwrap_or(0.0).max(0.0);
     let state = app.state::<AppState>();
     stop_player(&state);
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -1545,17 +1766,37 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result
         _ => None,
     };
     let extra_tracks = probe.as_ref().map(|p| p.audio.len() > 1 || p.subs.iter().any(|s| is_text_sub(&s.codec))).unwrap_or(false);
-    if path_lc.ends_with(".mp4") && !force_ffmpeg && !extra_tracks {
+    // MP4 directo solo sin ffmpeg: el webview no envía el User-Agent del proveedor y suele recibir 403,
+    // y además así el VOD se comporta igual siempre (pistas, desplazamiento inicial)
+    if path_lc.ends_with(".mp4") && ffmpeg_opt.is_none() {
         return Ok(StreamInfo { url, mode: "direct".into(), audios: 0, subs: 0 });
     }
+    // subtítulos externos en español cuando el archivo no trae ninguno de texto en español
+    // (siempre que se oiga en otro idioma, y también en español si faltan)
+    let mut ext: Vec<ExtSub> = Vec::new();
+    if let (Some(h), Some(p)) = (&sub, &probe) {
+        let has_es = p.subs.iter().any(|s| is_text_sub(&s.codec) && matches!(s.lang.to_lowercase().as_str(), "spa" | "es" | "esp"));
+        let need = h.lang != "es" || !has_es;
+        if need && !h.tmdb_id.is_empty() && h.tmdb_id != "0" {
+            let cfg = state.config.lock().unwrap().clone();
+            let cache = state.config_path.parent().map(|d| d.join("subs")).unwrap_or_else(|| std::env::temp_dir().join("guia-iptv-subs"));
+            ext = fetch_external_subs(&cfg, h, &cache).await;
+        }
+    }
     let (n_audios, n_subs) = match (&probe, extra_tracks) {
-        (Some(p), _) => (p.audio.len(), p.subs.iter().filter(|s| is_text_sub(&s.codec)).count()),
+        (Some(p), _) => (p.audio.len(), p.subs.iter().filter(|s| is_text_sub(&s.codec)).count() + ext.len()),
         _ => (0, 0),
     };
     let ffmpeg = ffmpeg_opt.ok_or("ffmpeg no está instalado. Instálalo con: brew install ffmpeg")?;
     let dir = state.hls_dir.clone();
     let multi = probe.as_ref().map(|p| !p.audio.is_empty()).unwrap_or(false);
-    let playlist = dir.join(if multi { "stream_0.m3u8" } else { "stream.m3u8" });
+    // listas que deben tener ya un segmento antes de entregar la URL al reproductor
+    // (la maestra referencia la de vídeo y la de cada audio: si falta una, WebKit falla)
+    let playlists: Vec<PathBuf> = if multi {
+        let mut v = vec![dir.join("stream_0.m3u8")];
+        for a in &probe.as_ref().unwrap().audio { v.push(dir.join(format!("stream_a{}.m3u8", a.idx))); }
+        v
+    } else { vec![dir.join("stream.m3u8")] };
     let entry = if multi { "index.m3u8" } else { "stream.m3u8" };
     // pista por nombre del canal: "(HEVC)", "H265"…
     let mut hvc1 = {
@@ -1569,7 +1810,7 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result
     'outer: loop {
         attempts += 1;
         if attempts > 3 { return Err("No se pudo abrir el stream tras varios intentos".into()); }
-        let (mut child, log) = spawn_ffmpeg(&ffmpeg, &url, &dir, hvc1, &ua, vod, probe.as_ref())?;
+        let (mut child, log) = spawn_ffmpeg(&ffmpeg, &url, &dir, hvc1, &ua, vod, probe.as_ref(), start, &ext)?;
         let started = std::time::Instant::now();
         loop {
             if let Ok(Some(_)) = child.try_wait() {
@@ -1590,9 +1831,7 @@ async fn start_stream(app: AppHandle, url: String, force_ffmpeg: bool) -> Result
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue 'outer;
             }
-            if let Ok(txt) = std::fs::read_to_string(&playlist) {
-                if txt.contains(".m4s") { break; }
-            }
+            if playlists.iter().all(|p| std::fs::read_to_string(p).map(|t| t.contains(".m4s")).unwrap_or(false)) { break; }
             if started.elapsed() > Duration::from_secs(30) {
                 kill_tree(&mut child);
                 return Err("El stream no respondió a tiempo (30 s)".into());
@@ -1681,4 +1920,24 @@ pub fn run() {
                 stop_player(&app.state::<AppState>());
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_vtt;
+    #[test]
+    fn srt_a_vtt_con_desplazamiento() {
+        let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,000\r\nHola\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\n<i>Adiós</i>\r\nsegunda línea\r\n";
+        let v = to_vtt(srt, 0.0);
+        assert!(v.starts_with("WEBVTT\n\n"));
+        assert!(v.contains("00:00:01.500 --> 00:00:03.000\nHola\n"));
+        assert!(v.contains("00:01:00.000 --> 00:01:02.250\n<i>Adiós</i>\nsegunda línea\n"));
+        // empezando en el segundo 30: el primer cue desaparece, el segundo se adelanta 30 s
+        let v = to_vtt(srt, -30.0);
+        assert!(!v.contains("Hola"));
+        assert!(v.contains("00:00:30.000 --> 00:00:32.250"));
+        // un VTT ya convertido pasa tal cual
+        let v2 = to_vtt(&v, 0.0);
+        assert!(v2.contains("00:00:30.000 --> 00:00:32.250"));
+    }
 }

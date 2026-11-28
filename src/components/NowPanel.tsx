@@ -20,6 +20,10 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   const [detail, setDetail] = useState<ChannelDetail | null>(null);
   const [msg, setMsg] = useState("");
   const [tracks, setTracks] = useState<{ audios: number; subs: number } | null>(null);
+  const [srcUrl, setSrcUrl] = useState("");   // fuente en reproducción (puede ser otra versión/idioma del mismo título)
+  const [srcLang, setSrcLang] = useState("");  // idioma del audio de esa fuente ("es", "en"…)
+  const itemRef = useRef<PlayItem | null>(null);
+  itemRef.current = item;
   const [busy, setBusy] = useState(false);
   const [theater, setTheater] = useState(false);
   const [sidebar, setSidebar] = useState(true);
@@ -62,14 +66,21 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
     if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
   }, []);
 
-  const play = useCallback(async (url: string, forceFfmpeg: boolean) => {
+  const play = useCallback(async (url: string, forceFfmpeg: boolean, start = 0) => {
     const v = videoRef.current; if (!v) return;
-    teardown(); setBusy(true);
+    teardown(); setBusy(true); setSrcUrl(url);
     setMsg(forceFfmpeg ? "Convirtiendo el stream con ffmpeg…" : "Conectando…");
+    // idioma de esta fuente y datos del título para buscar subtítulos en español fuera del archivo
+    const it = itemRef.current;
+    const lang = it?.alts?.find((a) => a.url === url)?.lang ?? it?.lang ?? "";
+    setSrcLang(lang);
+    const sub = it?.kind === "vod" && it.sub ? { ...it.sub, lang } : null;
     try {
-      const info = await api.startStream(url, forceFfmpeg);
+      const info = await api.startStream(url, forceFfmpeg, start, sub);
       if (info.mode === "ffmpeg") triedFfmpeg.current = true;
       setTracks({ audios: info.audios, subs: info.subs });
+      // reproducción directa: saltar al punto pedido; con ffmpeg el stream ya empieza ahí
+      if (start > 0 && info.mode === "direct") v.addEventListener("loadedmetadata", () => { v.currentTime = start; }, { once: true });
       if (v.canPlayType("application/vnd.apple.mpegurl")) {
         v.src = info.url;
       } else if (Hls.isSupported()) {
@@ -86,6 +97,13 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [teardown]);
+
+  // cambiar a otra versión (idioma) del mismo título siguiendo donde se iba
+  const switchSource = useCallback((url: string) => {
+    const t = videoRef.current?.currentTime ?? 0;
+    triedFfmpeg.current = false;
+    play(url, false, t);
+  }, [play]);
 
   function onError(url: string) {
     if (!triedFfmpeg.current && ffmpeg) { play(url, true); return; }
@@ -165,13 +183,15 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
           {d.next.desc && <p className="line-clamp-2 text-xs text-muted-foreground">{d.next.desc}</p>}
         </div>
       )}
-      {tracks && (tracks.audios > 1 || tracks.subs > 0) && <TrackMenu videoRef={videoRef} expect={tracks} />}
+      {tracks && (tracks.audios > 1 || tracks.subs > 0 || (item.alts?.length ?? 0) > 1) && (
+        <TrackMenu videoRef={videoRef} expect={tracks} alts={item.alts} currentUrl={srcUrl} onSwitch={switchSource} autoSub={srcLang && srcLang !== "es" ? "es" : null} />
+      )}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {players.map((p) => (
           <Button key={p} size="sm" variant="secondary" onClick={() => d && api.openExternal(d.url, p).then(() => setMsg(`Abriendo en ${p}…`))}><ExternalLink /> {p}</Button>
         ))}
-        {ffmpeg && d && <Button size="sm" variant="outline" disabled={busy} onClick={() => play(d.url, true)}><RefreshCw /> Reintentar</Button>}
-        <Button size="sm" variant="ghost" onClick={() => d && navigator.clipboard.writeText(d.url).then(() => setMsg("Enlace copiado"))}><Copy /> Copiar</Button>
+        {ffmpeg && d && <Button size="sm" variant="outline" disabled={busy} onClick={() => play(srcUrl || d.url, true)}><RefreshCw /> Reintentar</Button>}
+        <Button size="sm" variant="ghost" onClick={() => d && navigator.clipboard.writeText(srcUrl || d.url).then(() => setMsg("Enlace copiado"))}><Copy /> Copiar</Button>
         <span className="flex items-center gap-1 text-muted-foreground">{busy && <Loader2 className="size-3.5 animate-spin" />}{msg}</span>
       </div>
     </div>
@@ -206,7 +226,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
     </div>
   );
 
-  const video = <video ref={videoRef} controls playsInline className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(d.url)} />;
+  const video = <video ref={videoRef} controls playsInline className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)} />;
 
   if (theater) {
     return (

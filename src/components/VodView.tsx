@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, img, type PlayItem, type VodKind } from "@/lib/api";
-import { Film, Loader2, Play, Search, Star, X } from "lucide-react";
+import { Film, Languages, Loader2, Play, Search, Star, X } from "lucide-react";
 import { genreIcon, AllIcon } from "@/lib/icons";
 import { useFavs } from "@/lib/favs";
 import { FavButton } from "./Favorites";
@@ -12,7 +12,10 @@ import { FavButton } from "./Favorites";
 interface Item {
   id: string; name: string; poster: string; rating: number; categoryId: string; year: string; date: string;
   genre: string; cast: string; plot: string; tmdbId: string; ext: string; added: number;
+  /// el mismo título en varias versiones (idiomas) del proveedor; la primera es la preferida (español)
+  versions: Version[];
 }
+interface Version { id: string; ext: string; lang: string; label: string; categoryId: string; added: number; name: string }
 type Raw = Record<string, unknown>;
 const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const num = (v: unknown) => { const n = parseFloat(str(v)); return Number.isFinite(n) ? n : 0; };
@@ -21,9 +24,56 @@ const yearOf = (name: string, date: string) => (date.match(/\d{4}/)?.[0]) || (na
 
 function normalize(kind: VodKind, r: Raw): Item {
   const name = str(r.name);
-  return kind === "movie"
+  const it = kind === "movie"
     ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date)), date: str(r.release_date), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added) }
     : { id: str(r.series_id), name, poster: str(r.cover), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date) || str(r.releaseDate)), date: str(r.release_date) || str(r.releaseDate), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: "", added: num(r.last_modified) };
+  return { ...it, versions: [] };
+}
+
+// idioma de una versión según el prefijo de su categoría ("ESPAÑA - Acción", "ENGLISH - Drama"…)
+function langOfCategory(cat: string): { lang: string; label: string } {
+  const c = cat.trim().toUpperCase();
+  if (/^(ESPA|ES\b|SPA|CASTE|LATINO|LAT\b)/.test(c)) return { lang: "es", label: /LATINO|LAT\b/.test(c) ? "Latino" : "Español" };
+  if (/^(ENGLISH|EN\b|ENG\b|UK\b|US\b|USA\b)/.test(c)) return { lang: "en", label: "English" };
+  if (/^(FRAN|FR\b|FRENCH)/.test(c)) return { lang: "fr", label: "Français" };
+  if (/^(ITAL|IT\b)/.test(c)) return { lang: "it", label: "Italiano" };
+  if (/^(DEUTSCH|GERMAN|DE\b)/.test(c)) return { lang: "de", label: "Deutsch" };
+  if (/^(PORT|PT\b|BRASIL|BR\b)/.test(c)) return { lang: "pt", label: "Português" };
+  const prefix = cat.split(/\s[-–|]\s/)[0].trim();
+  return { lang: "", label: prefix || "Otra versión" };
+}
+const LANG_ORDER: Record<string, number> = { es: 0, en: 1, "": 9 };
+const normName = (n: string) => n.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/\((19|20)\d\d\)|\s[-–]\s(19|20)\d\d\s*$|\[[^\]]*\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+/// Junta en una sola ficha las versiones del mismo título (mismo tmdb_id o, sin él, mismo nombre).
+function groupVersions(items: Item[], catName: (id: string) => string): Item[] {
+  const groups = new Map<string, Item[]>();
+  for (const it of items) {
+    const key = it.tmdbId && it.tmdbId !== "0" ? `t:${it.tmdbId}` : `n:${normName(it.name)}`;
+    const g = groups.get(key); if (g) g.push(it); else groups.set(key, [it]);
+  }
+  // segunda pasada: un grupo sin tmdb_id se une al único grupo con tmdb_id que tenga el mismo nombre
+  const byName = new Map<string, string[]>();
+  for (const [key, g] of groups) if (key.startsWith("t:")) { const n = normName(g[0].name); byName.set(n, [...(byName.get(n) ?? []), key]); }
+  for (const [key, g] of [...groups]) {
+    if (!key.startsWith("n:")) continue;
+    const targets = byName.get(key.slice(2));
+    if (targets?.length === 1) { groups.get(targets[0])!.push(...g); groups.delete(key); }
+  }
+  const out: Item[] = [];
+  for (const g of groups.values()) {
+    const versions: Version[] = g.map((v) => { const l = langOfCategory(catName(v.categoryId)); return { id: v.id, ext: v.ext, lang: l.lang, label: l.label, categoryId: v.categoryId, added: v.added, name: v.name }; })
+      .sort((a, b) => (LANG_ORDER[a.lang] ?? 5) - (LANG_ORDER[b.lang] ?? 5) || b.added - a.added);
+    // misma lengua repetida (distinta calidad): numerar
+    const seen = new Map<string, number>();
+    for (const v of versions) { const n = (seen.get(v.label) ?? 0) + 1; seen.set(v.label, n); if (n > 1) v.label = `${v.label} (${n})`; }
+    const primary = g.find((v) => v.id === versions[0].id) ?? g[0];
+    const pick = (f: (i: Item) => string) => f(primary) || g.map(f).find(Boolean) || "";
+    out.push({ ...primary, poster: pick((i) => i.poster), date: pick((i) => i.date), year: pick((i) => i.year), genre: pick((i) => i.genre), cast: pick((i) => i.cast), plot: pick((i) => i.plot),
+      rating: Math.max(...g.map((i) => i.rating)), added: Math.max(...g.map((i) => i.added)), versions });
+  }
+  return out;
 }
 
 function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?: string }) {
@@ -34,7 +84,10 @@ function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?:
         {item.rating > 0 && <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded bg-black/70 px-1 text-[11px]"><Star className="size-3 fill-yellow-400 text-yellow-400" />{item.rating.toFixed(1)}</span>}
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={item.name}>{item.name.replace(/\s*\(\d{4}\)\s*$/, "")}</div>
-      <div className="truncate text-xs text-muted-foreground">{sub ?? item.year}</div>
+      <div className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+        <span className="truncate">{sub ?? item.year}</span>
+        {item.versions.length > 1 && <span className="ml-auto shrink-0 rounded border px-1 text-[10px] uppercase tracking-wide" title={item.versions.map((v) => v.label).join(" · ")}>{item.versions.map((v) => v.lang || "?").filter((v, i, a) => a.indexOf(v) === i).join("·")}</span>}
+      </div>
     </div>
   );
 }
@@ -68,18 +121,22 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
     return () => { alive = false; };
   }, [kind]);
 
+  const catName = (id: string) => cats.find((c) => c.id === id)?.name ?? "";
+  // una ficha por título: las versiones en otros idiomas se guardan dentro (item.versions)
+  const grouped = useMemo(() => groupVersions(items, (id) => cats.find((c) => c.id === id)?.name ?? ""), [items, cats]);
+
   const genres = useMemo(() => {
     const m = new Map<string, number>();
-    for (const it of items) for (const g of splitList(it.genre)) m.set(g, (m.get(g) ?? 0) + 1);
+    for (const it of grouped) for (const g of splitList(it.genre)) m.set(g, (m.get(g) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24).map(([name, count]) => ({ name, count }));
-  }, [items]);
+  }, [grouped]);
 
   const filtered = useMemo(() => {
     const qq = q.trim().toLowerCase();
     const inList = list ? new Set(lists.find((l) => l.id === list)?.items.filter((i) => i.kind === kind).map((i) => i.id) ?? []) : null;
-    let r = items.filter((it) =>
-      (!inList || inList.has(it.id)) &&
-      (!cat || it.categoryId === cat) &&
+    let r = grouped.filter((it) =>
+      (!inList || it.versions.some((v) => inList.has(v.id))) &&
+      (!cat || it.versions.some((v) => v.categoryId === cat)) &&
       (!genre || splitList(it.genre).includes(genre)) &&
       (!actor || (actorIds ? actorIds.has(it.id) : it.cast.toLowerCase().includes(actor.toLowerCase()))) &&
       (!qq || it.name.toLowerCase().includes(qq) || it.cast.toLowerCase().includes(qq)));
@@ -90,7 +147,7 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
     else if (sort === "name") r = [...r].sort((a, b) => a.name.localeCompare(b.name));
     else r = [...r].sort((a, b) => b.added - a.added);
     return r;
-  }, [items, cat, genre, actor, actorIds, q, sort, list, lists, kind]);
+  }, [grouped, cat, genre, actor, actorIds, q, sort, list, lists, kind]);
 
   useEffect(() => { setLimit(120); }, [cat, genre, actor, q, sort, list]);
   // mientras el backend completa las fechas de estreno, refrescar la lista cada 20 s
@@ -125,12 +182,10 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
         if (!first) return;
         const credits = await api.tmdb(`person/${first.id}/movie_credits`);
         const ids = new Set((credits.cast as Raw[] | undefined ?? []).map((c) => str(c.id)));
-        setActorIds(new Set(items.filter((it) => ids.has(it.tmdbId)).map((it) => it.id)));
+        setActorIds(new Set(grouped.filter((it) => ids.has(it.tmdbId)).map((it) => it.id)));
       } catch { /* sin resultados */ }
     }
   }
-
-  const catName = (id: string) => cats.find((c) => c.id === id)?.name ?? "";
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -141,9 +196,9 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
           return <div key={l.id} onClick={() => { setList(l.id === list ? "" : l.id); setCat(""); }} className={`flex cursor-pointer items-center gap-2 px-3 py-1 text-sm hover:bg-accent ${l.id === list ? "bg-accent font-medium" : ""}`}><Star className="size-4 shrink-0 text-yellow-400" /><span className="flex-1 truncate">{l.name}</span><span className="text-xs text-muted-foreground">{n}</span></div>;
         })}
         <div className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Categorías</div>
-        <div onClick={() => { setCat(""); setList(""); }} className={`flex cursor-pointer items-center gap-2 px-3 py-1 text-sm hover:bg-accent ${!cat && !list ? "bg-accent font-medium" : ""}`}><span className="flex w-5 justify-center"><AllIcon className="size-4" /></span><span className="flex-1">Todas</span><span className="text-xs text-muted-foreground">{items.length}</span></div>
+        <div onClick={() => { setCat(""); setList(""); }} className={`flex cursor-pointer items-center gap-2 px-3 py-1 text-sm hover:bg-accent ${!cat && !list ? "bg-accent font-medium" : ""}`}><span className="flex w-5 justify-center"><AllIcon className="size-4" /></span><span className="flex-1">Todas</span><span className="text-xs text-muted-foreground">{grouped.length}</span></div>
         {cats.map((c) => {
-          const n = items.filter((i) => i.categoryId === c.id).length;
+          const n = grouped.filter((i) => i.versions.some((v) => v.categoryId === c.id)).length;
           return <div key={c.id} onClick={() => { setCat(c.id === cat ? "" : c.id); setList(""); }} className={`flex cursor-pointer items-center gap-2 px-3 py-1 text-sm hover:bg-accent ${c.id === cat ? "bg-accent font-medium" : ""}`}><span className="flex w-5 shrink-0 justify-center">{genreIcon(c.name)}</span><span className="flex-1 truncate">{c.name}</span><span className="text-xs text-muted-foreground">{n}</span></div>;
         })}
         {genres.length > 0 && (
@@ -177,7 +232,7 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
         </div>
       </div>
 
-      <Detail kind={kind} item={sel} all={items} onClose={() => setSel(null)} onOpen={setSel} onPlay={onPlay} onActor={pickActor} onGenre={(g) => { setGenre(g); setSel(null); }} tmdb={tmdb} catName={catName} />
+      <Detail kind={kind} item={sel} all={grouped} onClose={() => setSel(null)} onOpen={setSel} onPlay={onPlay} onActor={pickActor} onGenre={(g) => { setGenre(g); setSel(null); }} tmdb={tmdb} catName={catName} />
     </div>
   );
 }
@@ -214,7 +269,8 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
   onActor: (n: string) => void; onGenre: (g: string) => void; tmdb: boolean; catName: (id: string) => string;
 }) {
   const [info, setInfo] = useState<Raw | null>(null);
-  const [episodes, setEpisodes] = useState<Record<string, Raw[]>>({});
+  const [infos, setInfos] = useState<Record<string, Raw>>({});   // ficha del proveedor por versión (id → respuesta)
+  const [cur, setCur] = useState<Version | null>(null);           // versión (idioma) elegida en la ficha
   const [season, setSeason] = useState("");
   const [related, setRelated] = useState<Item[]>([]);
   const [castPics, setCastPics] = useState<{ name: string; role: string; pic: string }[]>([]);
@@ -223,13 +279,18 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
   useEffect(() => {
     if (!item) return;
     let alive = true;
-    setInfo(null); setEpisodes({}); setRelated([]); setCastPics([]); setBusy(true);
-    api.vodInfo(kind, item.id).then(async (r) => {
+    setInfo(null); setInfos({}); setCur(item.versions[0] ?? null); setRelated([]); setCastPics([]); setBusy(true);
+    // ficha de todas las versiones a la vez: así los episodios de cada idioma están listos para emparejarlos
+    Promise.all(item.versions.map((v) => api.vodInfo(kind, v.id).then((r) => [v.id, r] as const).catch(() => null))).then(async (fetched) => {
       if (!alive) return;
+      const m: Record<string, Raw> = {};
+      for (const e of fetched) if (e) m[e[0]] = e[1];
+      setInfos(m);
+      const r = m[item.id] ?? Object.values(m)[0] ?? {};
       const inf = (r.info as Raw) ?? {};
       setInfo(inf);
       const eps = (r.episodes as Record<string, Raw[]>) ?? {};
-      setEpisodes(eps); setSeason(Object.keys(eps)[0] ?? "");
+      setSeason(Object.keys(eps)[0] ?? "");
       // relacionados: por reparto y género (local) y, para películas con clave TMDB, "similares" de TMDB que existan en tu lista
       const genres = new Set(splitList(str(inf.genre) || item.genre));
       const cast = new Set(splitList(str(inf.cast) || item.cast).map((c) => c.toLowerCase()));
@@ -259,6 +320,8 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
   }, [item, kind, all, tmdb]);
 
   if (!item) return null;
+  const ver = cur ?? item.versions[0];
+  const episodes = ((infos[ver?.id ?? ""]?.episodes as Record<string, Raw[]>) ?? {});
   const plot = str(info?.plot) || item.plot;
   const genre = str(info?.genre) || item.genre;
   const cast = splitList(str(info?.cast) || item.cast);
@@ -271,14 +334,26 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
   const rating = num(info?.rating) || item.rating;
 
   const playMovie = async () => {
-    const url = await api.vodUrl("movie", item.id, item.ext);
-    onPlay({ kind: "vod", url, title: item.name, subtitle: [date, duration, genre].filter(Boolean).join(" · "), poster, plot });
+    // todas las versiones (idiomas) como fuentes alternativas; la elegida va primera
+    const alts = await Promise.all(item.versions.map(async (v) => ({ label: v.label, lang: v.lang, url: await api.vodUrl("movie", v.id, v.ext) })));
+    const url = alts.find((_, i) => item.versions[i].id === ver.id)?.url ?? alts[0].url;
+    onPlay({ kind: "vod", url, title: item.name, subtitle: [date, duration, genre].filter(Boolean).join(" · "), poster, plot, alts, lang: ver.lang,
+      sub: { kind: "movie", tmdbId: item.tmdbId } });
     onClose();
   };
   const playEpisode = async (ep: Raw) => {
     const url = await api.vodUrl("series", str(ep.id), str(ep.container_extension) || "mkv");
     const epInfo = (ep.info as Raw) ?? {};
-    onPlay({ kind: "vod", url, title: `${item.name} · T${str(ep.season)}E${str(ep.episode_num)}`, subtitle: str(ep.title), poster: str(epInfo.movie_image) || poster, plot: str(epInfo.plot) || plot });
+    // el mismo episodio (temporada y número) en las otras versiones
+    const alts: { label: string; lang: string; url: string }[] = [];
+    for (const v of item.versions) {
+      const eps = (infos[v.id]?.episodes as Record<string, Raw[]>) ?? {};
+      const match = Object.values(eps).flat().find((e) => str(e.season) === str(ep.season) && str(e.episode_num) === str(ep.episode_num));
+      if (!match) continue;
+      alts.push({ label: v.label, lang: v.lang, url: v.id === ver.id ? url : await api.vodUrl("series", str(match.id), str(match.container_extension) || "mkv") });
+    }
+    onPlay({ kind: "vod", url, title: `${item.name} · T${str(ep.season)}E${str(ep.episode_num)}`, subtitle: str(ep.title), poster: str(epInfo.movie_image) || poster, plot: str(epInfo.plot) || plot, alts: alts.length > 1 ? alts : undefined,
+      lang: ver.lang, sub: { kind: "series", tmdbId: item.tmdbId, season: num(ep.season) || undefined, episode: num(ep.episode_num) || undefined } });
     onClose();
   };
 
@@ -291,15 +366,25 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
           <DialogDescription className="flex flex-wrap items-center gap-2">
             {rating > 0 && <span className="flex items-center gap-1"><Star className="size-3.5 fill-yellow-400 text-yellow-400" />{rating.toFixed(1)}</span>}
             {date && <span>{date}</span>}{duration && <span>· {duration}</span>}
-            {catName(item.categoryId) && <span>· {catName(item.categoryId)}</span>}
+            {catName(ver?.categoryId ?? item.categoryId) && <span>· {catName(ver?.categoryId ?? item.categoryId)}</span>}
             {busy && <Loader2 className="size-3.5 animate-spin" />}
           </DialogDescription>
+          {item.versions.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+              <Languages className="size-3.5 text-muted-foreground" />
+              {item.versions.map((v) => (
+                <button key={v.id} type="button" onClick={() => { setCur(v); const eps = (infos[v.id]?.episodes as Record<string, Raw[]>) ?? {}; if (!eps[season]) setSeason(Object.keys(eps)[0] ?? ""); }}
+                  className={`rounded-full border px-2.5 py-0.5 transition-colors ${v.id === ver?.id ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground hover:text-foreground"}`}>{v.label}</button>
+              ))}
+              <span className="text-muted-foreground">{kind === "movie" ? "· al reproducir podrás cambiar de idioma sin salir" : "· el idioma también se cambia durante el episodio"}</span>
+            </div>
+          )}
         </DialogHeader>
         <div className="grid min-w-0 gap-5 sm:grid-cols-[200px_minmax(0,1fr)]">
           <div>
             {poster ? <img src={img(poster)} alt="" className="w-full rounded-lg" /> : <div className="aspect-[2/3] rounded-lg bg-muted" />}
             {kind === "movie" && <Button className="mt-3 w-full" onClick={playMovie}><Play /> Reproducir</Button>}
-            <div className="mt-2"><FavButton size="sm" className="w-full" item={{ kind, id: item.id, name: item.name, icon: poster, ext: item.ext }} /></div>
+            <div className="mt-2"><FavButton size="sm" className="w-full" item={{ kind, id: ver?.id ?? item.id, name: item.name, icon: poster, ext: ver?.ext ?? item.ext }} /></div>
           </div>
           <div className="min-w-0 space-y-3">
             {genre && <div className="flex flex-wrap gap-1">{splitList(genre).map((g) => <Badge key={g} variant="secondary" className="cursor-pointer" onClick={() => onGenre(g)}>{g}</Badge>)}</div>}

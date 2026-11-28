@@ -10,7 +10,7 @@ const channels = Array.from({ length: 40 }, (_, i) => ({
 const lists = [{ id: "favoritos", name: "Favoritos", items: [] as unknown[] }];
 type Args = Record<string, unknown>;
 const handlers: Record<string, (a: Args) => unknown> = {
-  get_status: () => ({ config: { m3uUrl: "http://x/get.php?username=u&password=p", epgUrl: "", refreshMinutes: 180, userAgent: "TiviMate/4.7.0", tmdbKey: "" }, channels: 15296, vod: 24455, epgChannels: 1578, linked: 3062, lastUpdate: new Date().toISOString(), error: null, loading: false, ffmpeg: "/opt/homebrew/bin/ffmpeg", players: ["VLC"], port: 0 }),
+  get_status: () => ({ config: { m3uUrl: "http://x/get.php?username=u&password=p", epgUrl: "", refreshMinutes: 180, userAgent: "TiviMate/4.7.0", tmdbKey: "", osKey: "", osUser: "", osPass: "", subdlKey: "" }, channels: 15296, vod: 24455, epgChannels: 1578, linked: 3062, lastUpdate: new Date().toISOString(), error: null, loading: false, ffmpeg: "/opt/homebrew/bin/ffmpeg", players: ["VLC"], port: 0 }),
   get_groups: () => [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }],
   get_facets_filtered: () => ({ lists: lists.map((l) => ({ id: l.id, name: l.name, count: l.items.length })), countries: [{ name: "España", count: 40 }], sports: [{ name: "Deportes", count: 40 }, { name: "Fútbol", count: 40 }], networks: [{ name: "Movistar+", count: 10, icon: "" }], groups: [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }] }),
   search_now: () => channels,
@@ -28,7 +28,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   vod_categories: () => [{ category_id: "1", category_name: "ESPAÑA - Acción" }, { category_id: "2", category_name: "ENGLISH - Drama" }],
   vod_list: (a) => Array.from({ length: 60 }, (_, i) => a.kind === "series"
     ? { series_id: String(i), name: `Serie ${i} (2024)`, cover: "", rating: String(i % 10), category_id: i % 2 ? "1" : "2", genre: "Drama / Crime", cast: "Actor Uno, Actriz Dos", plot: "Trama de la serie.", tmdb_id: "", last_modified: String(i) }
-    : { stream_id: String(i), name: `Película ${i} (2023)`, stream_icon: "", rating: String(i % 10), category_id: i % 2 ? "1" : "2", container_extension: "mp4", tmdb_id: "", added: String(i), release_date: i % 5 ? `${1990 + (i * 7) % 36}-0${1 + i % 9}-12` : "" }),
+    : { stream_id: String(i), name: `Película ${i % 30} (2023)`, stream_icon: "", rating: String(i % 10), category_id: i < 30 ? "1" : "2", container_extension: "mp4", tmdb_id: i % 7 ? String(100 + (i % 30)) : "", added: String(i), release_date: i % 5 ? `${1990 + ((i % 30) * 7) % 36}-0${1 + i % 9}-12` : "" }),
   vod_info: (a) => a.kind === "series"
     ? { info: { plot: "Trama", genre: "Drama", cast: "Actor Uno, Actriz Dos" }, episodes: { "1": [{ id: "1", episode_num: "1", title: "Serie - S01E01 - Piloto", container_extension: "mkv", season: "1", info: {} }] } }
     : { info: { plot: "Trama de la película", genre: "Acción / Drama", cast: "Actor Uno, Actriz Dos", director: "Director", releasedate: "2023-01-01", duration: "01:40:00" }, movie_data: {} },
