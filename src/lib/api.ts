@@ -23,7 +23,15 @@ export interface PlayItem {
   sub?: SubHint;
   /// ficha para el panel lateral del modo cine (películas y series)
   info?: VodInfo;
+  /// segundo desde el que reanudar (seguir viendo)
+  resume?: number;
 }
+/// Entrada del historial: vod con posición para reanudar, o canal en directo con veces y tiempo visto.
+export interface HistItem {
+  kind: "live" | "movie" | "series"; id: string; name: string; subtitle: string; poster: string; updated: number;
+  position: number; duration: number; plays: number; seconds: number; key: number; play: PlayItem | null;
+}
+export interface SportEvent { channel: ChannelView; programme: Programme; live: boolean; others: number }
 export interface RelatedItem { name: string; poster: string; year: string; rating: number; open: () => void }
 export interface VodInfo { plot: string; director: string; genres: string[]; cast: { name: string; role: string; pic: string }[]; related: RelatedItem[]; year: string; duration: string; rating: number }
 export interface AltSource { label: string; lang: string; url: string }
@@ -68,6 +76,11 @@ export const api = {
   favRename: (id: string, name: string) => invoke<FavList[]>("fav_rename", { id, name }),
   favDelete: (id: string) => invoke<FavList[]>("fav_delete", { id }),
   favSet: (listId: string, item: FavItem, on: boolean) => invoke<FavList[]>("fav_set", { listId, item, on }),
+  historyList: () => invoke<HistItem[]>("history_list"),
+  historySet: (item: HistItem) => invoke<HistItem[]>("history_set", { item }),
+  historyRemove: (kind: string, id: string) => invoke<HistItem[]>("history_remove", { kind, id }),
+  channelByUrl: (url: string) => invoke<ChannelView | null>("channel_by_url", { url }),
+  sportsEvents: (hours = 24, limit = 40) => invoke<SportEvent[]>("sports_events", { hours, limit }),
   espn: (host: "site" | "web", path: string, query = "") => invoke<Record<string, unknown>>("espn", { host, path, query }),
   personPhoto: (name: string) => invoke<string>("person_photo", { name }),
   tmdb: (path: string, query = "") => invoke<Record<string, unknown>>("tmdb", { path, query }),

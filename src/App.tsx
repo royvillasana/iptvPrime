@@ -12,17 +12,20 @@ import { NowPanel } from "@/components/NowPanel";
 import { GridView } from "@/components/GridView";
 import { FacetSidebar } from "@/components/FacetSidebar";
 import { VodView } from "@/components/VodView";
-import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status } from "@/lib/api";
+import { Home } from "@/components/Home";
+import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
 import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
 
-type Mode = "grid" | "now" | "later" | "channel" | "movie" | "series";
+type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series";
 const LIVE_MODES: Mode[] = ["grid", "now", "later", "channel"];
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [cats, setCats] = useState<GroupCount[]>([]);
   const [q, setQ] = useState("");
-  const [mode, setMode] = useState<Mode>("grid");
+  const [mode, setMode] = useState<Mode>("home");
+  // ficha de película/serie pedida desde la portada
+  const [vodOpen, setVodOpen] = useState<{ kind: VodKind; id: string } | null>(null);
   const [filter, setFilter] = useState<Filter>(EMPTY_FILTER);
   const [sidebar, setSidebar] = useState(true);
   const [onlyEpg, setOnlyEpg] = useState(true);
@@ -94,6 +97,7 @@ export default function App() {
     if (second === null || playing?.kind !== "live" || playing.key === undefined) return;
     const k = playing.key; setPlaying({ kind: "live", key: second }); setSecond(k);
   };
+  const playVod = (it: PlayItem) => { setSecond(null); setPickSecond(false); setPlaying(it); };
   const items = mode === "later" ? laterItems : nowItems;
   const empty = !searching && items.length === 0;
   const activeFilters = Object.values(filter).filter(Boolean);
@@ -105,6 +109,7 @@ export default function App() {
           <div className="flex items-center gap-2 text-lg font-bold"><Tv className="size-5" /> Guía IPTV</div>
           <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
             <TabsList>
+              <TabsTrigger value="home">Inicio</TabsTrigger>
               <TabsTrigger value="grid">Parrilla</TabsTrigger>
               <TabsTrigger value="now">Ahora</TabsTrigger>
               <TabsTrigger value="later">Próximas 24 h</TabsTrigger>
@@ -166,6 +171,7 @@ export default function App() {
         players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />
 
       <div className="flex min-h-0 flex-1">
+        {mode === "home" && <Home onLive={openLive} onResume={playVod} onOpenVod={(kind, id) => { setVodOpen({ kind, id }); setMode(kind); }} hasVod={(status?.vod ?? 0) > 0} />}
         {isLive && sidebar && <FacetSidebar filter={filter} onChange={setFilter} refreshKey={refreshKey} />}
         {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} /></div>}
         {(mode === "now" || mode === "later" || mode === "channel") && (
@@ -181,7 +187,8 @@ export default function App() {
               : nowItems.map((v) => <ChannelCard key={v.key} v={v} onOpen={openLive} />)}
           </main>
         )}
-        {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={(it) => { setSecond(null); setPickSecond(false); setPlaying(it); }} tmdb={!!status?.config.tmdbKey} />}
+        {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={playVod} tmdb={!!status?.config.tmdbKey}
+          openId={vodOpen?.kind === mode ? vodOpen.id : undefined} onOpened={() => setVodOpen(null)} />}
       </div>
 
       {status && (

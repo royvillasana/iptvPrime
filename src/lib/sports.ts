@@ -66,7 +66,7 @@ export function parseTeams(title: string): [string, string] | null {
   return null;
 }
 
-type Found = { league: string; leagueName: string; ev: Raw };
+type Found = { league: string; leagueName: string; leagueLogo: string; ev: Raw };
 
 /** Partidos de unas ligas concretas en varios días (una llamada por liga y día, en paralelo). */
 async function leagueEvents(sport: string, leagues: string[], days: string[]): Promise<Found[]> {
@@ -74,7 +74,8 @@ async function leagueEvents(sport: string, leagues: string[], days: string[]): P
   await Promise.all(leagues.flatMap((lg) => days.map(async (d) => {
     try {
       const r = await api.espn("site", `apis/site/v2/sports/${sport}/${lg}/scoreboard`, `dates=${d}`);
-      for (const ev of arr(r.events)) out.push({ league: lg, leagueName: s(obj(arr(r.leagues)[0]).name) || lg, ev });
+      const l0 = obj(arr(r.leagues)[0]);
+      for (const ev of arr(r.events)) out.push({ league: lg, leagueName: s(l0.name) || lg, leagueLogo: s(obj(arr(l0.logos)[0]).href), ev });
     } catch { /* liga sin datos */ }
   })));
   return out;
@@ -85,7 +86,7 @@ async function todaysEvents(sport: string): Promise<Found[]> {
   if (LEAGUES[sport]) return leagueEvents(sport, LEAGUES[sport], dates(0, 0));
   const out: Found[] = [];
   const r = await api.espn("web", "apis/v2/scoreboard/header", `sport=${sport}`);
-  for (const lg of arr(obj(arr(r.sports)[0]).leagues)) for (const ev of arr(lg.events)) out.push({ league: s(lg.slug), leagueName: s(lg.name), ev });
+  for (const lg of arr(obj(arr(r.sports)[0]).leagues)) for (const ev of arr(lg.events)) out.push({ league: s(lg.slug), leagueName: s(lg.name), leagueLogo: "", ev });
   return out;
 }
 
@@ -94,16 +95,27 @@ function competitorsOf(ev: Raw): Raw[] {
 }
 const teamName = (c: Raw) => s(c.displayName) || s(obj(c.team).displayName) || s(c.name);
 
-/** Busca el partido del programa actual. Devuelve {sport, league, id} o null. */
-const evStatus = (ev: Raw) => s(ev.status) || s(obj(obj(obj(arr(ev.competitions)[0]).status).type).state);
+/** Equipo tal como viene en el marcador de ESPN (ambas APIs). */
+export interface TeamLite { name: string; abbr: string; logo: string; score: string; home: boolean }
+const teamLite = (c: Raw): TeamLite => ({ name: teamName(c), abbr: s(c.abbreviation) || s(obj(c.team).abbreviation), logo: s(c.logo) || s(obj(c.team).logo) || s(obj(arr(obj(c.team).logos)[0]).href), score: s(c.score), home: s(c.homeAway) === "home" });
 
-export async function findEvent(sportLabel: string, title: string): Promise<{ sport: string; league: string; leagueName: string; id: string } | null> {
+/** Partido encontrado: identificación para la ficha completa y datos del marcador para la portada. */
+export interface EventInfo {
+  sport: string; league: string; leagueName: string; leagueLogo: string; id: string;
+  home: TeamLite; away: TeamLite; state: "pre" | "in" | "post"; clock: string; detail: string; date: number;
+}
+
+/** Busca el partido del programa actual. Devuelve {sport, league, id} o null. */
+// la API web trae status como texto ("in"); la de site, como objeto con type.state
+const evStatus = (ev: Raw) => (typeof ev.status === "string" ? ev.status : "") || s(obj(obj(obj(arr(ev.competitions)[0]).status).type).state) || s(obj(obj(ev.status).type).state);
+
+export async function findEvent(sportLabel: string, title: string): Promise<EventInfo | null> {
   const teams = parseTeams(title);
   if (!teams) return null;
-  type Best = { score: number; sport: string; league: string; leagueName: string; id: string };
+  type Best = EventInfo & { score: number };
   let best: Best | null = null;
   const consider = (sport: string, evs: Found[]) => {
-    for (const { league, leagueName, ev } of evs) {
+    for (const { league, leagueName, leagueLogo, ev } of evs) {
       const c = competitorsOf(ev);
       if (c.length < 2) continue;
       const [n1, n2] = [teamName(c[0]), teamName(c[1])];
@@ -114,7 +126,15 @@ export async function findEvent(sportLabel: string, title: string): Promise<{ sp
       if (st === "in") score += 0.5;
       const dist = Math.abs(Date.parse(s(ev.date)) - Date.now()) / 3_600_000;
       score -= Math.min(0.4, dist / 100);
-      if (!best || score > best.score) best = { score, sport, league, leagueName, id: s(ev.id) };
+      if (!best || score > best.score) {
+        const t = c.map(teamLite);
+        const status = obj(obj(arr(ev.competitions)[0]).status);
+        best = {
+          score, sport, league, leagueName, leagueLogo, id: s(ev.id),
+          home: t.find((x) => x.home) ?? t[0], away: t.find((x) => !x.home) ?? t[1],
+          state: st === "in" ? "in" : st === "post" ? "post" : "pre", clock: s(status.displayClock) || s(ev.clock), detail: s(obj(status.type).detail) || s(ev.summary), date: Date.parse(s(ev.date)) || 0,
+        };
+      }
     }
   };
   // 1) liga deducida del título: últimos 7 días (repeticiones) y mañana

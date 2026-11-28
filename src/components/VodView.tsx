@@ -9,7 +9,7 @@ import { genreIcon, AllIcon } from "@/lib/icons";
 import { useFavs } from "@/lib/favs";
 import { FavButton } from "./Favorites";
 
-interface Item {
+export interface Item {
   id: string; name: string; poster: string; rating: number; categoryId: string; year: string; date: string;
   genre: string; cast: string; plot: string; tmdbId: string; ext: string; added: number;
   /// el mismo título en varias versiones (idiomas) del proveedor; la primera es la preferida (español)
@@ -17,12 +17,12 @@ interface Item {
 }
 interface Version { id: string; ext: string; lang: string; label: string; categoryId: string; added: number; name: string }
 type Raw = Record<string, unknown>;
-const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+export const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const num = (v: unknown) => { const n = parseFloat(str(v)); return Number.isFinite(n) ? n : 0; };
-const splitList = (s: string) => s.split(/[,/|]/).map((x) => x.trim()).filter(Boolean);
+export const splitList = (s: string) => s.split(/[,/|]/).map((x) => x.trim()).filter(Boolean);
 const yearOf = (name: string, date: string) => (date.match(/\d{4}/)?.[0]) || (name.match(/\((\d{4})\)/)?.[1]) || "";
 
-function normalize(kind: VodKind, r: Raw): Item {
+export function normalize(kind: VodKind, r: Raw): Item {
   const name = str(r.name);
   const it = kind === "movie"
     ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date)), date: str(r.release_date), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added) }
@@ -47,7 +47,7 @@ const normName = (n: string) => n.toLowerCase().normalize("NFD").replace(/[\u030
   .replace(/\((19|20)\d\d\)|\s[-–]\s(19|20)\d\d\s*$|\[[^\]]*\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
 /// Junta en una sola ficha las versiones del mismo título (mismo tmdb_id o, sin él, mismo nombre).
-function groupVersions(items: Item[], catName: (id: string) => string): Item[] {
+export function groupVersions(items: Item[], catName: (id: string) => string): Item[] {
   const groups = new Map<string, Item[]>();
   for (const it of items) {
     const key = it.tmdbId && it.tmdbId !== "0" ? `t:${it.tmdbId}` : `n:${normName(it.name)}`;
@@ -76,7 +76,7 @@ function groupVersions(items: Item[], catName: (id: string) => string): Item[] {
   return out;
 }
 
-function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?: string }) {
+export function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?: string }) {
   return (
     <div onClick={onClick} className="group w-[150px] cursor-pointer">
       <div className="relative aspect-[2/3] overflow-hidden rounded-lg bg-muted">
@@ -92,7 +92,8 @@ function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?:
   );
 }
 
-export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: PlayItem) => void; tmdb: boolean }) {
+/// `openId`: abre la ficha de ese título (stream_id / series_id de cualquiera de sus versiones) en cuanto la lista esté cargada.
+export function VodView({ kind, onPlay, tmdb, openId, onOpened }: { kind: VodKind; onPlay: (p: PlayItem) => void; tmdb: boolean; openId?: string; onOpened?: () => void }) {
   const [cats, setCats] = useState<{ id: string; name: string }[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
@@ -124,6 +125,15 @@ export function VodView({ kind, onPlay, tmdb }: { kind: VodKind; onPlay: (p: Pla
   const catName = (id: string) => cats.find((c) => c.id === id)?.name ?? "";
   // una ficha por título: las versiones en otros idiomas se guardan dentro (item.versions)
   const grouped = useMemo(() => groupVersions(items, (id) => cats.find((c) => c.id === id)?.name ?? ""), [items, cats]);
+
+  // ficha pedida desde la portada
+  useEffect(() => {
+    if (!openId || grouped.length === 0) return;
+    const it = grouped.find((g) => g.id === openId || g.versions.some((v) => v.id === openId));
+    if (it) setSel(it);
+    onOpened?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, grouped]);
 
   const genres = useMemo(() => {
     const m = new Map<string, number>();

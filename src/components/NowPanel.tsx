@@ -10,6 +10,16 @@ import { TrackMenu } from "./TrackMenu";
 import { SecondPlayer } from "./SecondPlayer";
 import { MatchTabs, Scoreboard, useMatch } from "./MatchPanel";
 import { api, fmtTime, img, progress, type ChannelDetail, type ChannelView, type Filter, type PlayItem } from "@/lib/api";
+import { history } from "@/lib/history";
+
+/// "01:40:00" | "100 min" | "1h 40min" → segundos
+export function parseDur(s: string): number {
+  const hms = /(\d+):(\d{2}):(\d{2})/.exec(s);
+  if (hms) return Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
+  const h = /(\d+)\s*h/.exec(s), m = /(\d+)\s*min/.exec(s);
+  if (h || m) return (h ? Number(h[1]) * 3600 : 0) + (m ? Number(m[1]) * 60 : 0);
+  return 0;
+}
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, Search, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 
 export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onlyEpg, second, onSecond, pickSecond, onPickSecond, onSwap }: {
@@ -153,13 +163,43 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
       : "Este formato no se reproduce sin ffmpeg (brew install ffmpeg). Ábrelo en VLC.");
   }
 
+  // ---- historial: progreso de la película/episodio (cada 10 s y al salir) ----
+  // Va antes del efecto de reproducción para que su limpieza lea la posición antes del teardown.
+  const baseRef = useRef(0);
+  baseRef.current = baseOffset;
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !item || item.kind !== "vod") return;
+    const it = item;
+    let last = 0;
+    const save = () => {
+      const pos = v.currentTime - baseRef.current;
+      const dur = parseDur(it.info?.duration ?? "") || parseDur(it.subtitle ?? "") || (Number.isFinite(v.duration) && v.duration > 0 ? v.duration - baseRef.current : 0);
+      if (pos > 5 && dur > 0) history.progress(it, pos, dur).catch(() => {});
+    };
+    const onTime = () => { if (Date.now() - last > 10_000) { last = Date.now(); save(); } };
+    v.addEventListener("timeupdate", onTime);
+    return () => { v.removeEventListener("timeupdate", onTime); save(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vodKey]);
+  // ---- historial: canal abierto (+1) y tiempo visto cada 30 s ----
+  const dKey = d?.key;
+  useEffect(() => {
+    if (!isLive || !d || dKey !== channelKey) return;
+    const ch = { key: d.key, name: d.name, url: d.url, logo: d.logo, group: d.group };
+    history.live(ch, 0, true).catch(() => {});
+    const iv = setInterval(() => { const v = videoRef.current; if (v && !v.paused && !v.ended) history.live(ch, 30, false).catch(() => {}); }, 30_000);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLive, channelKey, dKey]);
+
   useEffect(() => {
     const id: string | null = item ? (item.kind === "vod" ? `vod:${item.url}` : `live:${item.key}`) : null;
     if (id === null) { teardown(); api.stopStream().catch(() => {}); current.current = null; return; }
     if (current.current === id) return;
     current.current = id;
     triedFfmpeg.current = false;
-    if (item!.kind === "vod") { play(item!.url!, false); return; }
+    if (item!.kind === "vod") { play(item!.url!, false, item!.resume ?? 0); return; }
     api.channel(item!.key!).then((c) => { if (current.current === id) play(c.url, false); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelKey, vodKey, play, teardown]);

@@ -3,6 +3,13 @@
 App de escritorio para macOS (Tauri 2 + React + shadcn/ui) para ver tus canales IPTV **dentro de la app**
 y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de canal.
 
+- **Inicio** (portada): un hero con los eventos deportivos de la guía, en directo y de las próximas 24 h (fútbol,
+  básquet, Fórmula 1, tenis…), uno por partido aunque lo den varios canales, con escudos y marcador de ESPN cuando el
+  título trae los equipos; rota solo cada 8 s y a la derecha lista lo que viene. Debajo, filas estilo Netflix:
+  **Seguir viendo** (películas y episodios a medias, con su barra de progreso y reanudación en el mismo punto),
+  **Canales más vistos** (por tiempo de visionado), **Canales favoritos**, tus listas con películas y series, y
+  películas y series añadidas recientemente y por género. El historial se guarda en `history.json` junto a la
+  configuración (`history_list`, `history_set`, `history_remove`); los eventos salen de `sports_events`.
 - Lee tu lista M3U y tu guía EPG (XMLTV, `.xml` o `.xml.gz`) directamente del proveedor.
 - Búsqueda sin tildes ni mayúsculas: "futbol" encuentra "Fútbol".
 - Pestaña **Parrilla**: canales a la izquierda y programas por horas a la derecha, con línea roja de "ahora",

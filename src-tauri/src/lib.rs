@@ -175,6 +175,9 @@ pub struct AppState {
     api_cache: Mutex<HashMap<String, (std::time::Instant, serde_json::Value)>>,
     favs: Mutex<Vec<FavList>>,
     favs_path: PathBuf,
+    /// historial de reproducción (seguir viendo, canales más vistos)
+    history: Mutex<Vec<HistItem>>,
+    history_path: PathBuf,
     server_ua: std::sync::Arc<Mutex<String>>,
     /// fechas de estreno por título ("movie:ID" / "series:ID" → "YYYY-MM-DD", "" si el proveedor no la tiene)
     vod_meta: Mutex<HashMap<String, String>>,
@@ -445,6 +448,36 @@ pub struct FavList {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListCount { pub id: String, pub name: String, pub count: usize }
+
+/// Entrada del historial: una película o serie (con posición para seguir viendo) o un canal en directo (veces y tiempo visto).
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HistItem {
+    pub kind: String,   // "live" | "movie" | "series"
+    pub id: String,     // directo: URL del canal; vod: "movie:URL" o "series:TMDB|nombre"
+    pub name: String,
+    pub subtitle: String,
+    pub poster: String,
+    pub updated: i64,   // ms
+    pub position: f64,  // segundos (vod)
+    pub duration: f64,  // segundos (vod)
+    pub plays: u32,     // directo
+    pub seconds: f64,   // directo: tiempo total visto
+    pub key: usize,     // directo: índice del canal en la última lista
+    /// vod: el PlayItem completo para reanudar (sin funciones)
+    pub play: Option<serde_json::Value>,
+}
+
+fn save_history(state: &AppState) {
+    let h = state.history.lock().unwrap();
+    if let Some(dir) = state.history_path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(&state.history_path, serde_json::to_string(&*h).unwrap_or_default());
+}
+
+/// Programa deportivo de la guía (uno por título: el mismo partido en varios canales se junta).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SportEvent { pub channel: ChannelView, pub programme: Programme, pub live: bool, pub others: usize }
 
 fn save_favs(state: &AppState) {
     let favs = state.favs.lock().unwrap();
@@ -913,6 +946,95 @@ fn fav_set(state: State<'_, AppState>, list_id: String, item: FavItem, on: bool)
     }
     save_favs(&state);
     state.favs.lock().unwrap().clone()
+}
+
+// ---------- historial ----------
+
+#[tauri::command]
+fn history_list(state: State<'_, AppState>) -> Vec<HistItem> {
+    state.history.lock().unwrap().clone()
+}
+
+/// Inserta o sustituye la entrada (misma kind+id) y la deja la primera; como mucho 300 entradas.
+#[tauri::command]
+fn history_set(state: State<'_, AppState>, item: HistItem) -> Vec<HistItem> {
+    {
+        let mut h = state.history.lock().unwrap();
+        h.retain(|i| !(i.kind == item.kind && i.id == item.id));
+        h.insert(0, item);
+        h.truncate(300);
+    }
+    save_history(&state);
+    state.history.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn history_remove(state: State<'_, AppState>, kind: String, id: String) -> Vec<HistItem> {
+    state.history.lock().unwrap().retain(|i| !(i.kind == kind && i.id == id));
+    save_history(&state);
+    state.history.lock().unwrap().clone()
+}
+
+/// Canal por URL (el índice cambia al recargar la lista; la URL no).
+#[tauri::command]
+fn channel_by_url(state: State<'_, AppState>, url: String) -> Option<ChannelView> {
+    let store = state.store.lock().unwrap();
+    let t = now_ms();
+    store.channels.iter().find(|c| c.url == url).map(|c| view(&store, c, t))
+}
+
+/// Calidad aparente por el nombre del canal (menor es mejor): 4K < FHD < HD < resto.
+fn quality_rank(name: &str) -> u8 {
+    let n = fold(name);
+    if n.contains("4k") || n.contains("uhd") { 0 } else if n.contains("fhd") || n.contains("1080") { 1 } else if n.contains("hd") { 2 } else { 3 }
+}
+
+/// Programas deportivos en emisión y de las próximas `hours` horas, uno por título, para la portada.
+/// Se consideran los canales clasificados como deporte y los programas con categoría deportiva.
+#[tauri::command]
+fn sports_events(state: State<'_, AppState>, hours: i64, limit: usize) -> Vec<SportEvent> {
+    let store = state.store.lock().unwrap();
+    let t = now_ms();
+    let horizon = t + hours.max(1) * 3600 * 1000;
+    let generic = ["programacion", "sin informacion", "no information", "sin titulo", "a determinar", "por determinar", "to be announced", "deportes", "sports", "cine", "noticias"];
+    let filler = ["por determinar", "a determinar", "to be announced", "sin programa", "no programme", "no information"];
+    // nombre del canal sin etiquetas de país/calidad, para detectar la guía de relleno "título = canal"
+    let bare = |n: &str| fold(n).replace(|c: char| !c.is_alphanumeric(), " ").split_whitespace()
+        .filter(|w| !matches!(*w, "fhd" | "hd" | "uhd" | "4k" | "1080p" | "720p" | "es" | "gb" | "us" | "pt" | "fr" | "it" | "de")).collect::<Vec<_>>().join(" ");
+    let mut by: HashMap<String, (ChannelView, Programme, usize)> = HashMap::new();
+    for ch in store.channels.iter().filter(|c| c.kind == "live") {
+        let Some(list) = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id)) else { continue };
+        let chname = bare(&ch.name);
+        for p in list {
+            if p.stop <= t || p.start > horizon { continue; }
+            let cat = fold(&p.category);
+            let sporty = !ch.sport.is_empty() || cat.contains("deporte") || cat.contains("sport") || cat.contains("futbol") || cat.contains("football");
+            if !sporty { continue; }
+            let title = fold(p.title.trim());
+            if title.len() < 6 || generic.iter().any(|g| title.starts_with(g)) { continue; }
+            // relleno: el título es el nombre del canal, o el texto dice "por determinar"
+            let tb = bare(&p.title);
+            if tb == chname || chname.starts_with(&tb) || tb.starts_with(&chname) { continue; }
+            let desc = fold(&p.desc);
+            if filler.iter().any(|f| title.contains(f) || desc.contains(f)) { continue; }
+            match by.get_mut(&title) {
+                Some(e) => {
+                    e.2 += 1;
+                    // mejor calidad, o igual calidad y emisión que empieza antes (previa incluida)
+                    if quality_rank(&ch.name) < quality_rank(&e.0.name) || (quality_rank(&ch.name) == quality_rank(&e.0.name) && p.start < e.1.start) {
+                        e.0 = view(&store, ch, t); e.1 = p.clone();
+                    }
+                }
+                None => { by.insert(title, (view(&store, ch, t), p.clone(), 0)); }
+            }
+        }
+    }
+    let mut out: Vec<SportEvent> = by.into_values().map(|(channel, programme, others)| SportEvent { live: programme.start <= t, channel, programme, others }).collect();
+    // en directo primero; dentro, los que parecen un partido ("A - B", "A vs B") antes que el resto; luego por hora
+    let matchy = |p: &Programme| { let t = fold(&p.title); t.contains(" - ") || t.contains(" vs") || t.contains(" v ") || t.contains(" x ") || t.contains(" at ") };
+    out.sort_by(|a, b| b.live.cmp(&a.live).then(matchy(&b.programme).cmp(&matchy(&a.programme))).then(a.programme.start.cmp(&b.programme.start)));
+    out.truncate(limit.max(1));
+    out
 }
 
 // ---------- API Xtream (películas y series) ----------
@@ -2001,6 +2123,8 @@ pub fn run() {
             let favs_path = config_dir.join("favorites.json");
             let mut favs: Vec<FavList> = std::fs::read_to_string(&favs_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if favs.is_empty() { favs.push(FavList { id: "favoritos".into(), name: "Favoritos".into(), items: Vec::new() }); }
+            let history_path = config_dir.join("history.json");
+            let history: Vec<HistItem> = std::fs::read_to_string(&history_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             kill_stale_ffmpeg();
             let hls_dir = std::env::temp_dir().join("guia-iptv-hls");
             let _ = std::fs::create_dir_all(&hls_dir);
@@ -2020,6 +2144,8 @@ pub fn run() {
                 api_cache: Mutex::new(HashMap::new()),
                 favs: Mutex::new(favs),
                 favs_path,
+                history: Mutex::new(history),
+                history_path,
                 vod_meta: Mutex::new(vod_meta),
                 vod_meta_path,
                 meta_running: AtomicBool::new(false),
@@ -2042,7 +2168,8 @@ pub fn run() {
             get_status, set_config, reload, get_groups, search_now, search_later,
             get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
-            fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn
+            fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
+            history_list, history_set, history_remove, channel_by_url, sports_events
         ])
         .build(tauri::generate_context!())
         .expect("error al iniciar Guía IPTV")
