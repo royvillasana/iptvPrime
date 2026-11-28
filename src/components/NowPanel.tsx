@@ -217,7 +217,9 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!theater) return;
-      if (e.key === "Escape") setTheater(false);
+      // con el vídeo en pantalla completa nativa (botón de WebKit), Esc solo sale de esa; el modo cine se queda
+      const nativeFs = !!(document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement);
+      if (e.key === "Escape" && !nativeFs) setTheater(false);
       if (e.key.toLowerCase() === "l" && !(e.target instanceof HTMLInputElement)) setSidebar((s) => !s);
       if ((e.key === "ArrowDown" || e.key === "ArrowUp") && list.length && !(e.target instanceof HTMLInputElement)) {
         e.preventDefault();
@@ -312,7 +314,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   );
 
   const video = (
-    <video ref={videoRef} controls playsInline muted={multi && audioSlot === 1} className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
+    <video ref={videoRef} controls controlsList="nofullscreen" playsInline muted={multi && audioSlot === 1} className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
       {extSubs.map((t) => <track key={t.url} kind="subtitles" src={t.url} label={t.label} srcLang={t.lang} />)}
     </video>
   );

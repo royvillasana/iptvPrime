@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Config } from "@/lib/api";
 
@@ -18,7 +19,8 @@ export function SettingsDialog({ open, onOpenChange, config, onSave, saving }: {
   const [osUser, setOsUser] = useState(config.osUser ?? "");
   const [osPass, setOsPass] = useState(config.osPass ?? "");
   const [subdl, setSubdl] = useState(config.subdlKey ?? "");
-  useEffect(() => { setM3u(config.m3uUrl); setEpg(config.epgUrl); setUa(config.userAgent); setTmdb(config.tmdbKey); setOsKey(config.osKey ?? ""); setOsUser(config.osUser ?? ""); setOsPass(config.osPass ?? ""); setSubdl(config.subdlKey ?? ""); }, [config, open]);
+  const [pluto, setPluto] = useState(config.pluto ?? true);
+  useEffect(() => { setM3u(config.m3uUrl); setEpg(config.epgUrl); setUa(config.userAgent); setTmdb(config.tmdbKey); setOsKey(config.osKey ?? ""); setOsUser(config.osUser ?? ""); setOsPass(config.osPass ?? ""); setSubdl(config.subdlKey ?? ""); setPluto(config.pluto ?? true); }, [config, open]);
   const UAS = ["TiviMate/4.7.0", "VLC/3.0.20 LibVLC/3.0.20", "Mozilla/5.0", "okhttp/4.9.0", "Lavf/61.7.100"];
 
   const build = () => {
@@ -67,6 +69,13 @@ export function SettingsDialog({ open, onOpenChange, config, onSave, saving }: {
             <span className="text-muted-foreground">Clave de TMDB (opcional: fotos del reparto, títulos por actor y películas similares). Gratis en themoviedb.org → Ajustes → API</span>
             <Input className="mt-1" value={tmdb} onChange={(e) => setTmdb(e.target.value)} placeholder="v3 api key" type="password" />
           </label>
+          <label className="flex items-center gap-3 rounded-lg border p-3 text-sm">
+            <Switch checked={pluto} onCheckedChange={setPluto} />
+            <span>
+              <span className="font-medium">Añadir el catálogo de Pluto TV</span>
+              <span className="block text-xs text-muted-foreground">Películas y series gratuitas y legales (con anuncios) que se suman a las del proveedor en Películas y Series, con novedades cada semana. Depende del país.</span>
+            </span>
+          </label>
           <details className="rounded-lg border p-3 text-sm" open={!!(osKey || subdl)}>
             <summary className="cursor-pointer text-muted-foreground">Subtítulos en español para películas y series en inglés (opcional)</summary>
             <p className="mt-2 text-xs text-muted-foreground">
@@ -84,7 +93,7 @@ export function SettingsDialog({ open, onOpenChange, config, onSave, saving }: {
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button disabled={saving || !m3u.trim()} onClick={() => onSave({ ...config, m3uUrl: m3u, epgUrl: epg, userAgent: ua, tmdbKey: tmdb, osKey, osUser, osPass, subdlKey: subdl })}>
+          <Button disabled={saving || !m3u.trim()} onClick={() => onSave({ ...config, m3uUrl: m3u, epgUrl: epg, userAgent: ua, tmdbKey: tmdb, osKey, osUser, osPass, subdlKey: subdl, pluto })}>
             {saving ? "Cargando…" : "Guardar y cargar"}
           </Button>
         </DialogFooter>

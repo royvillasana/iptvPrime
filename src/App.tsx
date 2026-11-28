@@ -31,6 +31,8 @@ export default function App() {
   const [onlyEpg, setOnlyEpg] = useState(true);
   const [nowItems, setNowItems] = useState<ChannelView[]>([]);
   const [laterItems, setLaterItems] = useState<LaterItem[]>([]);
+  // en Ahora, si nada coincide en este momento, se muestran los programas que coinciden en las próximas 24 h
+  const [laterFallback, setLaterFallback] = useState<LaterItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [cfgOpen, setCfgOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -57,6 +59,9 @@ export default function App() {
       } else {
         const r = await api.searchNow(q, mode === "channel" ? "channel" : "now", filter, onlyEpg);
         if (id === seq.current) setNowItems(r);
+        let later: LaterItem[] = [];
+        if (mode === "now" && q.trim() && r.length < 4) later = await api.searchLater(q, filter).catch(() => []);
+        if (id === seq.current) setLaterFallback(later.filter((it) => !it.live));
       }
     } finally {
       if (id === seq.current) setSearching(false);
@@ -179,12 +184,18 @@ export default function App() {
             {searching && items.length === 0 && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-28" />)}
             {empty && (
               <div className="col-span-full py-20 text-center text-muted-foreground">
-                {status?.loading ? "Cargando la guía…" : q ? `Nada coincide con «${q}»${mode === "now" ? " en este momento" : ""}.` : "Sin canales que mostrar."}
+                {status?.loading ? "Cargando la guía…" : q ? `Nada coincide con «${q}»${mode === "now" ? (laterFallback.length ? " en este momento." : " ni ahora ni en las próximas 24 h.") : "."}` : "Sin canales que mostrar."}
               </div>
             )}
             {mode === "later"
               ? laterItems.map((it, i) => <LaterCard key={`${it.channel.key}-${it.programme.start}-${i}`} item={it} onOpen={openLive} />)
               : nowItems.map((v) => <ChannelCard key={v.key} v={v} onOpen={openLive} />)}
+            {mode === "now" && laterFallback.length > 0 && (
+              <>
+                <div className="col-span-full pt-4 text-sm font-semibold text-muted-foreground">{nowItems.length === 0 ? "Ahora no, pero más tarde sí" : "Más tarde"}</div>
+                {laterFallback.map((it, i) => <LaterCard key={`l-${it.channel.key}-${it.programme.start}-${i}`} item={it} onOpen={openLive} />)}
+              </>
+            )}
           </main>
         )}
         {(mode === "movie" || mode === "series") && <VodView key={mode} kind={mode} onPlay={playVod} tmdb={!!status?.config.tmdbKey}

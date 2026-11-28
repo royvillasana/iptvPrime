@@ -129,3 +129,8 @@
     @apply font-sans;
     }
 }
+/* El reproductor tiene su propio modo pantalla completa (con panel de canales); el botón nativo de WebKit
+   ponía el vídeo encima del panel y al salir dejaba la ventana a medias. */
+video::-webkit-media-controls-fullscreen-button {
+  display: none !important;
+}

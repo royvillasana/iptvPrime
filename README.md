@@ -10,6 +10,16 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   **Canales más vistos** (por tiempo de visionado), **Canales favoritos**, tus listas con películas y series, y
   películas y series añadidas recientemente y por género. El historial se guarda en `history.json` junto a la
   configuración (`history_list`, `history_set`, `history_remove`); los eventos salen de `sports_events`.
+- **Pluto TV** (opcional, activado por defecto en ⚙︎): el catálogo gratuito y legal de Pluto TV (películas y series con
+  anuncios, HLS sin DRM, según el país) se suma a las listas del proveedor en **Películas** y **Series**, con sus categorías
+  ("Pluto TV - Acción"…), fichas, temporadas y episodios, y la etiqueta "Pluto TV" en el póster. Sirve para tener
+  novedades cuando el proveedor deja de añadir títulos. Sesión anónima (`boot.pluto.tv`), catálogo en caché 1 h; los ids
+  van con prefijo `pluto:` y la reproducción usa la URL del stitcher (`vod_url`).
+- **Búsqueda con alias**: "psg" encuentra "Paris Saint-Germain" o "Paris SG", "atleti" → "Atlético de Madrid",
+  "champions" → "Liga de Campeones", "f1" → "Fórmula 1"… (tabla `ALIASES` en `src-tauri/src/lib.rs`). En **Ahora**, si
+  nada coincide en este momento, debajo aparecen los programas que coinciden en las próximas 24 h ("Ahora no, pero más
+  tarde sí"). Ojo: la guía de algunos canales (DAZN España) solo trae "Programa por determinar", así que un partido puede
+  aparecer únicamente en canales de otros países.
 - Lee tu lista M3U y tu guía EPG (XMLTV, `.xml` o `.xml.gz`) directamente del proveedor.
 - Búsqueda sin tildes ni mayúsculas: "futbol" encuentra "Fútbol".
 - Pestaña **Parrilla**: canales a la izquierda y programas por horas a la derecha, con línea roja de "ahora",
@@ -60,6 +70,8 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   subtítulos de imagen (PGS/DVD) no se pueden mostrar.
 - Listas Xtream con películas y series mezcladas: solo se muestran los canales en directo (`/live/`).
 - Reproductor integrado en un panel superior (vídeo + ahora/después) y modo pantalla completa con barra lateral de canales.
+  El botón de pantalla completa nativo de WebKit va oculto (ponía el vídeo encima del panel y al salir dejaba la ventana
+  a medias); Esc dentro de la pantalla completa nativa ya no cierra también el modo cine.
 - Reproductor integrado: los streams HLS se reproducen directo; los `.ts` se convierten al vuelo con ffmpeg
   (vídeo sin recodificar, audio a AAC) y se sirven en local. Botones para abrir en VLC/IINA y copiar el enlace.
 - La lista y la guía se vuelven a descargar cada 3 horas y con el botón ↻.

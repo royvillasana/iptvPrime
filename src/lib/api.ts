@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 export interface Config {
   m3uUrl: string; epgUrl: string; refreshMinutes: number; userAgent: string; tmdbKey: string;
   osKey: string; osUser: string; osPass: string; subdlKey: string;
+  /// catálogo gratuito de Pluto TV sumado a películas y series
+  pluto: boolean;
 }
 export interface Filter { group: string; country: string; sport: string; network: string; list: string }
 export const EMPTY_FILTER: Filter = { group: "", country: "", sport: "", network: "", list: "" };

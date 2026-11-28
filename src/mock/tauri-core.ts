@@ -23,7 +23,7 @@ let hist: Record<string, unknown>[] = [
 ];
 type Args = Record<string, unknown>;
 const handlers: Record<string, (a: Args) => unknown> = {
-  get_status: () => ({ config: { m3uUrl: "http://x/get.php?username=u&password=p", epgUrl: "", refreshMinutes: 180, userAgent: "TiviMate/4.7.0", tmdbKey: "", osKey: "", osUser: "", osPass: "", subdlKey: "" }, channels: 15296, vod: 24455, epgChannels: 1578, linked: 3062, lastUpdate: new Date().toISOString(), error: null, loading: false, ffmpeg: "/opt/homebrew/bin/ffmpeg", players: ["VLC"], port: 0 }),
+  get_status: () => ({ config: { m3uUrl: "http://x/get.php?username=u&password=p", epgUrl: "", refreshMinutes: 180, userAgent: "TiviMate/4.7.0", tmdbKey: "", osKey: "", osUser: "", osPass: "", subdlKey: "", pluto: true }, channels: 15296, vod: 24455, epgChannels: 1578, linked: 3062, lastUpdate: new Date().toISOString(), error: null, loading: false, ffmpeg: "/opt/homebrew/bin/ffmpeg", players: ["VLC"], port: 0 }),
   get_groups: () => [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }],
   get_facets_filtered: () => ({ lists: lists.map((l) => ({ id: l.id, name: l.name, count: l.items.length })), countries: [{ name: "España", count: 40 }], sports: [{ name: "Deportes", count: 40 }, { name: "Fútbol", count: 40 }], networks: [{ name: "Movistar+", count: 10, icon: "" }], groups: [{ name: "ES - FUTBOL", count: 27 }, { name: "ES - DEPORTES", count: 13 }] }),
   search_now: () => channels,

@@ -39,16 +39,22 @@ pub struct Config {
     /// SubDL (opcional): clave de API gratuita, respaldo de subtítulos en español
     #[serde(default)]
     pub subdl_key: String,
+    /// Pluto TV: catálogo gratuito (con anuncios, sin DRM) que se suma a las películas y series del proveedor
+    #[serde(default = "default_true")]
+    pub pluto: bool,
 }
 fn default_refresh() -> u64 {
     180
+}
+fn default_true() -> bool {
+    true
 }
 fn default_ua() -> String {
     "TiviMate/4.7.0".to_string()
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { m3u_url: String::new(), epg_url: String::new(), refresh_minutes: 180, user_agent: default_ua(), tmdb_key: String::new(), os_key: String::new(), os_user: String::new(), os_pass: String::new(), subdl_key: String::new() }
+        Self { m3u_url: String::new(), epg_url: String::new(), refresh_minutes: 180, user_agent: default_ua(), tmdb_key: String::new(), os_key: String::new(), os_user: String::new(), os_pass: String::new(), subdl_key: String::new(), pluto: true }
     }
 }
 
@@ -187,6 +193,8 @@ pub struct AppState {
     meta_queue: Mutex<Vec<(String, Vec<String>)>>,
     /// resultado de ffprobe por URL (VOD): cambiar de versión/idioma no vuelve a sondear
     probe_cache: Mutex<HashMap<String, Probe>>,
+    /// sesión de Pluto TV (token y parámetros del stitcher), se renueva cada hora
+    pluto: Mutex<Option<PlutoSession>>,
 }
 
 // ---------- utilidades ----------
@@ -267,6 +275,92 @@ fn norm_name(s: &str) -> String {
 
 fn contains_any(q: &str, fields: &[&str]) -> bool {
     fields.iter().any(|f| !f.is_empty() && fold(f).contains(q))
+}
+
+/// Alias de equipos y competiciones: buscar "psg" también encuentra "Paris Saint-Germain" o "Paris SG".
+/// Todo en minúsculas y sin tildes (se compara tras `fold`).
+const ALIASES: &[&[&str]] = &[
+    &["psg", "paris saint-germain", "paris saint germain", "paris sg", "paris s.g.", "paris-sg", "paris saint-germain fc"],
+    &["barcelona", "barca", "fc barcelona", "fcb"],
+    &["real madrid", "r. madrid", "r madrid", "madrid cf"],
+    &["atletico", "atleti", "atletico de madrid", "atletico madrid", "atl. madrid", "atl madrid"],
+    &["athletic", "athletic club", "athletic bilbao", "ath. bilbao"],
+    &["betis", "real betis"],
+    &["sevilla", "sevilla fc"],
+    &["real sociedad", "r. sociedad", "r sociedad"],
+    &["manchester united", "man utd", "man united", "manchester utd", "man. utd", "man u"],
+    &["manchester city", "man city", "man. city"],
+    &["tottenham", "spurs", "tottenham hotspur"],
+    &["newcastle", "newcastle united", "newcastle utd"],
+    &["inter", "internazionale", "inter milan", "inter de milan", "inter milano"],
+    &["milan", "ac milan", "a.c. milan"],
+    &["juventus", "juve"],
+    &["napoli", "napoles", "ssc napoli"],
+    &["bayern", "bayern munich", "bayern munchen", "fc bayern", "bayern de munich"],
+    &["dortmund", "borussia dortmund", "bvb", "b. dortmund"],
+    &["leverkusen", "bayer leverkusen", "bayer 04"],
+    &["marsella", "marseille", "olympique de marsella", "olympique marseille", "om"],
+    &["lyon", "olympique lyonnais", "olympique de lyon", "ol"],
+    &["monaco", "as monaco", "as monaco fc"],
+    &["benfica", "sl benfica", "s.l. benfica"],
+    &["porto", "fc porto", "f.c. porto"],
+    &["sporting", "sporting cp", "sporting de lisboa", "sporting lisboa", "sporting clube de portugal"],
+    &["ajax", "afc ajax"],
+    &["psv", "psv eindhoven"],
+    &["boca", "boca juniors"],
+    &["river", "river plate"],
+    &["america", "club america"],
+    &["chivas", "guadalajara", "cd guadalajara"],
+    &["lakers", "los angeles lakers", "la lakers"],
+    &["warriors", "golden state", "golden state warriors"],
+    &["celtics", "boston celtics"],
+    &["knicks", "new york knicks", "ny knicks"],
+    &["champions", "champions league", "liga de campeones", "ucl", "uefa champions league"],
+    &["europa league", "uefa europa league", "liga europa"],
+    &["premier", "premier league", "liga inglesa"],
+    &["laliga", "la liga", "liga espanola", "liga ea sports", "primera division"],
+    &["serie a", "calcio", "liga italiana"],
+    &["bundesliga", "liga alemana"],
+    &["ligue 1", "ligue1", "liga francesa", "ligue 1 mcdonald's"],
+    &["eredivisie", "liga holandesa"],
+    &["liga portuguesa", "liga portugal", "primeira liga"],
+    &["libertadores", "copa libertadores", "conmebol libertadores"],
+    &["f1", "formula 1", "formula uno", "formula one", "gran premio", "grand prix", "gp de"],
+    &["motogp", "moto gp", "gran premio de motociclismo"],
+    &["nba", "basketball", "baloncesto", "basquet", "basket"],
+    &["nfl", "futbol americano", "american football"],
+    &["ufc", "mma", "artes marciales mixtas"],
+    &["tenis", "tennis", "atp", "wta"],
+];
+
+/// Variantes de una consulta: la consulta misma y, si es (o contiene) un alias, el resto de su grupo.
+fn expand_query(q: &str) -> Vec<String> {
+    let q = fold(q.trim());
+    let mut out = vec![q.clone()];
+    if q.is_empty() { return out; }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    for group in ALIASES {
+        let hit = group.iter().any(|a| {
+            let a = *a;
+            if q == a { return true; }
+            // alias de una palabra: que aparezca como palabra entera ("psg lorient"); de varias: como subcadena
+            if a.contains(' ') || a.len() > 4 { q.contains(a) } else { words.iter().any(|w| *w == a) }
+        });
+        if hit {
+            for a in group.iter() {
+                // sustituye el alias encontrado por cada variante del grupo ("psg lorient" → "paris sg lorient")
+                let mut variants: Vec<String> = Vec::new();
+                for b in group.iter() { if q.contains(b) { variants.push(q.replace(b, a)); } }
+                if variants.is_empty() { variants.push((*a).to_string()); }
+                for v in variants { if !out.contains(&v) { out.push(v); } }
+            }
+        }
+    }
+    out
+}
+
+fn contains_any_q(qs: &[String], fields: &[&str]) -> bool {
+    fields.iter().any(|f| { if f.is_empty() { return false; } let ff = fold(f); qs.iter().any(|q| ff.contains(q.as_str())) })
 }
 
 // ---------- descarga ----------
@@ -1084,10 +1178,155 @@ async fn xtream(app: &AppHandle, action: &str, extra: &str, ttl_secs: u64) -> Re
     Ok(v)
 }
 
+// ---------- Pluto TV (catálogo gratuito con anuncios, HLS sin DRM) ----------
+
+#[derive(Clone)]
+struct PlutoSession { token: String, params: String, stitcher: String, at: std::time::Instant }
+
+const PLUTO_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
+async fn http_json_bearer(url: &str, token: &str) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder().user_agent(PLUTO_UA).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let res = client.get(url).bearer_auth(token).send().await.map_err(|e| format!("No se pudo conectar con Pluto TV: {e}"))?;
+    if !res.status().is_success() { return Err(format!("Pluto TV respondió HTTP {}", res.status().as_u16())); }
+    res.json().await.map_err(|_| "La respuesta de Pluto TV no es JSON válido".to_string())
+}
+
+/// Arranca (o reutiliza) una sesión anónima de Pluto TV: token para la API y parámetros del stitcher de vídeo.
+async fn pluto_session(app: &AppHandle) -> Result<PlutoSession, String> {
+    let state = app.state::<AppState>();
+    if let Some(s) = state.pluto.lock().unwrap().clone() {
+        if s.at.elapsed() < Duration::from_secs(3600) { return Ok(s); }
+    }
+    let n = now_ms() as u64;
+    let id = format!("{:08x}-{:04x}-4000-8000-{:012x}", (n & 0xffff_ffff) as u32, ((n >> 32) & 0xffff) as u16, n & 0xffff_ffff_ffff);
+    let url = format!("https://boot.pluto.tv/v4/start?appName=web&appVersion=9.0.0&deviceVersion=120.0.0&deviceModel=web&deviceMake=chrome&deviceType=web&clientID={id}&clientModelNumber=1.0.0&serverSideAds=false");
+    let v = http_json(&url, PLUTO_UA, 20).await?;
+    let s = PlutoSession {
+        token: json_str(&v["sessionToken"]),
+        params: json_str(&v["stitcherParams"]),
+        stitcher: { let s = json_str(&v["servers"]["stitcher"]); if s.is_empty() { "https://cfd-v4-service-channel-stitcher-use1-1.prd.pluto.tv".into() } else { s } },
+        at: std::time::Instant::now(),
+    };
+    if s.token.is_empty() || s.params.is_empty() { return Err("Pluto TV no devolvió sesión (¿país sin servicio?)".into()); }
+    *state.pluto.lock().unwrap() = Some(s.clone());
+    Ok(s)
+}
+
+/// Catálogo bajo demanda de Pluto TV (categorías con sus títulos), en caché 1 h.
+async fn pluto_catalog(app: &AppHandle) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    if !state.config.lock().unwrap().pluto { return Ok(serde_json::json!({ "categories": [] })); }
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get("pluto:catalog") {
+        if t.elapsed() < Duration::from_secs(3600) { return Ok(v.clone()); }
+    }
+    let s = pluto_session(app).await?;
+    let v = http_json_bearer("https://service-vod.clusters.pluto.tv/v4/vod/categories?includeItems=true&itemsPerPage=500&offset=0&page=1", &s.token).await?;
+    state.api_cache.lock().unwrap().insert("pluto:catalog".into(), (std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
+fn pluto_poster(it: &serde_json::Value) -> String {
+    // póster vertical si lo hay; si no, la imagen 16:9
+    if let Some(c) = it["covers"].as_array() {
+        if let Some(p) = c.iter().find(|c| json_str(&c["aspectRatio"]) == "347:500") { return json_str(&p["url"]); }
+    }
+    json_str(&it["poster16_9"]["path"])
+}
+
+fn pluto_people(it: &serde_json::Value, key: &str) -> String {
+    it["clip"][key].as_array().map(|a| a.iter().map(json_str).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+/// Títulos de Pluto TV con la forma de las listas Xtream, para que la interfaz los trate igual que los del proveedor.
+/// `kind`: "movie" | "series". Devuelve (categorías, títulos).
+async fn pluto_lists(app: &AppHandle, kind: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let cat = match pluto_catalog(app).await { Ok(v) => v, Err(_) => return (vec![], vec![]) };
+    let want = if kind == "series" { "series" } else { "movie" };
+    let now_secs = now_ms() / 1000;
+    let mut cats: Vec<serde_json::Value> = Vec::new();
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for c in cat["categories"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let cname = json_str(&c["name"]);
+        let cid = format!("pluto:{}", json_str(&c["_id"]));
+        if cname.eq_ignore_ascii_case("hero carousel") { continue; }
+        let recent = fold(&cname).contains("recien");
+        let mut used = false;
+        for it in c["items"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if json_str(&it["type"]) != want { continue; }
+            let id = json_str(&it["_id"]);
+            if id.is_empty() { continue; }
+            used = true;
+            if !seen.insert(id.clone()) {
+                // ya añadido desde otra categoría: si esta es "recién llegadas", márcalo como nuevo
+                if recent { if let Some(prev) = items.iter_mut().find(|p| json_str(&p["pluto_id"]) == id) { prev["added"] = serde_json::Value::String(now_secs.to_string()); prev["last_modified"] = serde_json::Value::String(now_secs.to_string()); } }
+                continue;
+            }
+            let added = if recent { now_secs.to_string() } else { "0".to_string() };
+            let plot = { let s = json_str(&it["summary"]); if s.is_empty() { json_str(&it["description"]) } else { s } };
+            let date = json_str(&it["clip"]["originalReleaseDate"]).chars().take(10).collect::<String>();
+            let v = if want == "movie" {
+                serde_json::json!({
+                    "stream_id": format!("pluto:{id}"), "pluto_id": id, "name": json_str(&it["name"]), "stream_icon": pluto_poster(it),
+                    "rating": 0, "category_id": cid, "release_date": date, "genre": json_str(&it["genre"]),
+                    "cast": pluto_people(it, "actors"), "director": pluto_people(it, "directors"), "plot": plot, "tmdb_id": "",
+                    "container_extension": "m3u8", "added": added, "duration_secs": it["duration"].as_i64().unwrap_or(0) / 1000, "source": "Pluto TV",
+                })
+            } else {
+                serde_json::json!({
+                    "series_id": format!("pluto:{id}"), "pluto_id": id, "name": json_str(&it["name"]), "cover": pluto_poster(it),
+                    "rating": 0, "category_id": cid, "releaseDate": date, "genre": json_str(&it["genre"]), "cast": "", "plot": plot,
+                    "tmdb_id": "", "last_modified": added, "source": "Pluto TV",
+                })
+            };
+            items.push(v);
+        }
+        if used { cats.push(serde_json::json!({ "category_id": cid, "category_name": format!("Pluto TV - {cname}") })); }
+    }
+    (cats, items)
+}
+
+/// Ficha de un título de Pluto TV con la forma de get_vod_info / get_series_info.
+async fn pluto_info(app: &AppHandle, kind: &str, id: &str) -> Result<serde_json::Value, String> {
+    let s = pluto_session(app).await?;
+    if kind == "series" {
+        let v = http_json_bearer(&format!("https://service-vod.clusters.pluto.tv/v4/vod/series/{id}/seasons?includeItems=true&offset=0&page=1"), &s.token).await?;
+        let mut episodes = serde_json::Map::new();
+        for season in v["seasons"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let sn = season["number"].as_i64().unwrap_or(1);
+            let eps: Vec<serde_json::Value> = season["episodes"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().map(|e| serde_json::json!({
+                "id": format!("pluto:{}", json_str(&e["_id"])), "episode_num": e["number"].as_i64().unwrap_or(0), "season": sn,
+                "title": json_str(&e["name"]), "container_extension": "m3u8",
+                "info": { "plot": json_str(&e["description"]), "duration_secs": e["duration"].as_i64().unwrap_or(0) / 1000, "movie_image": json_str(&e["poster16_9"]["path"]) },
+            })).collect();
+            if !eps.is_empty() { episodes.insert(sn.to_string(), serde_json::Value::Array(eps)); }
+        }
+        let plot = { let p = json_str(&v["summary"]); if p.is_empty() { json_str(&v["description"]) } else { p } };
+        return Ok(serde_json::json!({
+            "info": { "name": json_str(&v["name"]), "plot": plot,
+                      "genre": json_str(&v["genre"]), "cast": "", "director": "", "cover": pluto_poster(&v), "rating": 0, "tmdb_id": "" },
+            "episodes": episodes,
+        }));
+    }
+    let (_, items) = pluto_lists(app, "movie").await;
+    let it = items.into_iter().find(|p| json_str(&p["pluto_id"]) == id).ok_or("Título no encontrado en Pluto TV")?;
+    Ok(serde_json::json!({
+        "info": { "name": it["name"], "plot": it["plot"], "genre": it["genre"], "cast": it["cast"], "director": it["director"], "releasedate": it["release_date"],
+                  "duration_secs": it["duration_secs"], "movie_image": it["stream_icon"], "rating": 0, "tmdb_id": "" },
+        "movie_data": { "stream_id": it["stream_id"], "name": it["name"], "container_extension": "m3u8" },
+    }))
+}
+
 /// kind: "movie" | "series"
 #[tauri::command]
 async fn vod_categories(app: AppHandle, kind: String) -> Result<serde_json::Value, String> {
-    xtream(&app, if kind == "series" { "get_series_categories" } else { "get_vod_categories" }, "", 6 * 3600).await
+    let own = xtream(&app, if kind == "series" { "get_series_categories" } else { "get_vod_categories" }, "", 6 * 3600).await;
+    let (pcats, _) = pluto_lists(&app, &kind).await;
+    match own {
+        Ok(mut v) => { if let Some(a) = v.as_array_mut() { a.extend(pcats); } Ok(v) }
+        Err(e) => if pcats.is_empty() { Err(e) } else { Ok(serde_json::Value::Array(pcats)) },
+    }
 }
 
 /// Lista de películas o series con la fecha de estreno (`release_date`) fusionada desde la caché
@@ -1095,7 +1334,12 @@ async fn vod_categories(app: AppHandle, kind: String) -> Result<serde_json::Valu
 #[tauri::command]
 async fn vod_list(app: AppHandle, kind: String) -> Result<serde_json::Value, String> {
     let kind = if kind == "series" { "series".to_string() } else { "movie".to_string() };
-    let mut v = xtream(&app, if kind == "series" { "get_series" } else { "get_vod_streams" }, "", 6 * 3600).await?;
+    let own = xtream(&app, if kind == "series" { "get_series" } else { "get_vod_streams" }, "", 6 * 3600).await;
+    let (_, pluto_items) = pluto_lists(&app, &kind).await;
+    let mut v = match own {
+        Ok(v) => v,
+        Err(e) => if pluto_items.is_empty() { return Err(e) } else { serde_json::Value::Array(vec![]) },
+    };
     let state = app.state::<AppState>();
     let id_key = if kind == "series" { "series_id" } else { "stream_id" };
     let mut missing: Vec<String> = Vec::new();
@@ -1112,6 +1356,8 @@ async fn vod_list(app: AppHandle, kind: String) -> Result<serde_json::Value, Str
         }
     }
     if !missing.is_empty() { enrich_vod_meta(app.clone(), kind, missing); }
+    // los títulos de Pluto TV van al final, ya con su fecha de estreno (no pasan por el enriquecimiento Xtream)
+    if let Some(arr) = v.as_array_mut() { arr.extend(pluto_items); }
     Ok(v)
 }
 
@@ -1219,6 +1465,10 @@ fn vod_meta_progress(state: State<'_, AppState>) -> MetaProgress {
 
 #[tauri::command]
 async fn vod_info(app: AppHandle, kind: String, id: String) -> Result<serde_json::Value, String> {
+    if let Some(pid) = id.strip_prefix("pluto:") {
+        let pid: String = pid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        return pluto_info(&app, &kind, &pid).await;
+    }
     let id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
     if kind == "series" { xtream(&app, "get_series_info", &format!("series_id={id}"), 24 * 3600).await }
     else { xtream(&app, "get_vod_info", &format!("vod_id={id}"), 24 * 3600).await }
@@ -1226,7 +1476,14 @@ async fn vod_info(app: AppHandle, kind: String, id: String) -> Result<serde_json
 
 /// URL de reproducción de una película o episodio.
 #[tauri::command]
-fn vod_url(state: State<'_, AppState>, kind: String, id: String, ext: String) -> Result<String, String> {
+async fn vod_url(app: AppHandle, kind: String, id: String, ext: String) -> Result<String, String> {
+    if let Some(pid) = id.strip_prefix("pluto:") {
+        // Pluto TV: HLS del stitcher (con sus anuncios), sin DRM; lo reproduce el webview directamente
+        let pid: String = pid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let s = pluto_session(&app).await?;
+        return Ok(format!("{}/stitch/hls/episode/{}/master.m3u8?{}&jwt={}", s.stitcher, pid, s.params, s.token));
+    }
+    let state = app.state::<AppState>();
     let cfg = state.config.lock().unwrap().clone();
     let c = xtream_creds(&cfg).ok_or("Lista sin credenciales Xtream")?;
     let id: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -1431,6 +1688,7 @@ fn search_now(state: State<'_, AppState>, q: String, mode: String, filter: Filte
     let store = state.store.lock().unwrap();
     let t = now_ms();
     let q = fold(q.trim());
+    let qs = expand_query(&q);
     let fv = fav_ids(&state, &filter.list);
     let mut out = Vec::new();
     for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
@@ -1441,7 +1699,7 @@ fn search_now(state: State<'_, AppState>, q: String, mode: String, filter: Filte
                 contains_any(&q, &[&ch.name, &ch.tvg_name, &ch.group])
             } else {
                 let n = v.now.as_ref();
-                contains_any(&q, &[
+                contains_any_q(&qs, &[
                     n.map(|p| p.title.as_str()).unwrap_or(""),
                     n.map(|p| p.subtitle.as_str()).unwrap_or(""),
                     n.map(|p| p.desc.as_str()).unwrap_or(""),
@@ -1464,13 +1722,14 @@ fn search_later(state: State<'_, AppState>, q: String, filter: Filter, hours: i6
     let t = now_ms();
     let horizon = t + hours.max(1) * 3600 * 1000;
     let q = fold(q.trim());
+    let qs = expand_query(&q);
     let fv = fav_ids(&state, &filter.list);
     let mut out = Vec::new();
     for ch in store.channels.iter().filter(|c| filter.pass(c, fv.as_ref())) {
         let Some(list) = ch.epg_id.as_ref().and_then(|id| store.programmes.get(id)) else { continue };
         for p in list {
             if p.stop <= t || p.start > horizon { continue; }
-            if !q.is_empty() && !contains_any(&q, &[&p.title, &p.subtitle, &p.desc, &p.category]) { continue; }
+            if !q.is_empty() && !contains_any_q(&qs, &[&p.title, &p.subtitle, &p.desc, &p.category]) { continue; }
             out.push(LaterItem { channel: view(&store, ch, t), programme: p.clone(), live: p.start <= t });
         }
     }
@@ -2152,6 +2411,7 @@ pub fn run() {
                 meta_progress: Mutex::new((0, 0)),
                 meta_queue: Mutex::new(Vec::new()),
                 probe_cache: Mutex::new(HashMap::new()),
+                pluto: Mutex::new(None),
                 server_ua,
             });
             let handle = app.handle().clone();

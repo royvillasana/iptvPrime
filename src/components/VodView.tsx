@@ -12,6 +12,8 @@ import { FavButton } from "./Favorites";
 export interface Item {
   id: string; name: string; poster: string; rating: number; categoryId: string; year: string; date: string;
   genre: string; cast: string; plot: string; tmdbId: string; ext: string; added: number;
+  /// origen distinto del proveedor ("Pluto TV"), vacío para la lista Xtream
+  source: string;
   /// el mismo título en varias versiones (idiomas) del proveedor; la primera es la preferida (español)
   versions: Version[];
 }
@@ -25,8 +27,8 @@ const yearOf = (name: string, date: string) => (date.match(/\d{4}/)?.[0]) || (na
 export function normalize(kind: VodKind, r: Raw): Item {
   const name = str(r.name);
   const it = kind === "movie"
-    ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date)), date: str(r.release_date), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added) }
-    : { id: str(r.series_id), name, poster: str(r.cover), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date) || str(r.releaseDate)), date: str(r.release_date) || str(r.releaseDate), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: "", added: num(r.last_modified) };
+    ? { id: str(r.stream_id), name, poster: str(r.stream_icon), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date)), date: str(r.release_date), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: str(r.container_extension) || "mp4", added: num(r.added), source: str(r.source) }
+    : { id: str(r.series_id), name, poster: str(r.cover), rating: num(r.rating), categoryId: str(r.category_id), year: yearOf(name, str(r.release_date) || str(r.releaseDate)), date: str(r.release_date) || str(r.releaseDate), genre: str(r.genre), cast: str(r.cast), plot: str(r.plot), tmdbId: str(r.tmdb_id), ext: "", added: num(r.last_modified), source: str(r.source) };
   return { ...it, versions: [] };
 }
 
@@ -82,6 +84,7 @@ export function Poster({ item, onClick, sub }: { item: Item; onClick: () => void
       <div className="relative aspect-[2/3] overflow-hidden rounded-lg bg-muted">
         {item.poster ? <img src={img(item.poster)} alt="" loading="lazy" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-muted-foreground"><Film /></div>}
         {item.rating > 0 && <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded bg-black/70 px-1 text-[11px]"><Star className="size-3 fill-yellow-400 text-yellow-400" />{item.rating.toFixed(1)}</span>}
+        {item.source && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold uppercase tracking-wide">{item.source}</span>}
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={item.name}>{item.name.replace(/\s*\(\d{4}\)\s*$/, "")}</div>
       <div className="flex items-center gap-1 truncate text-xs text-muted-foreground">
