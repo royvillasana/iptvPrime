@@ -171,7 +171,7 @@ export default function App() {
         players={status?.players ?? []} ffmpeg={status?.ffmpeg ?? null} filter={filter} onlyEpg={onlyEpg} />
 
       <div className="flex min-h-0 flex-1">
-        {mode === "home" && <Home onLive={openLive} onResume={playVod} onOpenVod={(kind, id) => { setVodOpen({ kind, id }); setMode(kind); }} hasVod={(status?.vod ?? 0) > 0} />}
+        {mode === "home" && <Home onLive={openLive} onResume={playVod} onOpenVod={(kind, id) => { setVodOpen({ kind, id }); setMode(kind); }} hasVod={(status?.vod ?? 0) > 0} playing={playing !== null} />}
         {isLive && sidebar && <FacetSidebar filter={filter} onChange={setFilter} refreshKey={refreshKey} />}
         {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} /></div>}
         {(mode === "now" || mode === "later" || mode === "channel") && (

@@ -103,7 +103,36 @@ function MiniPoster({ f, onClick }: { f: FavItem; onClick: () => void }) {
 }
 
 // ---------- hero deportivo ----------
-function Hero({ onLive }: { onLive: (key: number) => void }) {
+/// Tarjeta de un evento para el modo compacto (con el reproductor abierto no cabe el banner grande).
+function SportCard({ s, info, onClick }: { s: SportEvent; info: EventInfo | null | undefined; onClick: () => void }) {
+  const teams = info && info.home.name && info.away.name ? info : null;
+  const accent = ACCENT[s.channel.sport] ?? "from-sky-900/70";
+  return (
+    <div onClick={onClick} className={`group w-[300px] shrink-0 cursor-pointer overflow-hidden rounded-lg bg-gradient-to-br ${accent} via-zinc-900 to-zinc-950 p-3 transition-colors hover:brightness-110`}>
+      <div className="flex items-center gap-2 text-[10px]">
+        {s.live ? <span className="flex items-center gap-1 font-bold tracking-wider text-red-400"><span className="size-1.5 animate-pulse rounded-full bg-red-500" />EN DIRECTO{info?.state === "in" && info.clock ? ` · ${info.clock}` : ""}</span>
+          : <span className="text-muted-foreground">{fmtDay(s.programme.start)} · {fmtTime(s.programme.start)}</span>}
+        <span className="min-w-0 flex-1 truncate text-right text-muted-foreground">{info?.leagueName || s.channel.sport || "Deportes"}</span>
+      </div>
+      {teams ? (
+        <div className="mt-2 flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">{teams.home.logo ? <img src={teams.home.logo} alt="" className="size-9 shrink-0 object-contain" /> : <span className="size-9 shrink-0 rounded-full bg-white/10" />}<span className="truncate text-sm font-semibold" title={teams.home.name}>{teams.home.abbr || teams.home.name}</span></div>
+          <div className="shrink-0 text-lg font-black tabular-nums">{info?.state === "pre" ? <span className="text-sm text-zinc-400">VS</span> : <>{teams.home.score || "0"}<span className="mx-1 text-zinc-500">–</span>{teams.away.score || "0"}</>}</div>
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-2"><span className="truncate text-right text-sm font-semibold" title={teams.away.name}>{teams.away.abbr || teams.away.name}</span>{teams.away.logo ? <img src={teams.away.logo} alt="" className="size-9 shrink-0 object-contain" /> : <span className="size-9 shrink-0 rounded-full bg-white/10" />}</div>
+        </div>
+      ) : (
+        <div className="mt-2 flex h-9 items-center gap-2"><span className="shrink-0 text-muted-foreground">{sportIcon(s.channel.sport || "Deportes")}</span><span className="line-clamp-2 text-sm font-semibold leading-tight">{s.programme.title}</span></div>
+      )}
+      <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <Logo src={s.channel.logo} size={18} />
+        <span className="truncate">{s.channel.name}</span>
+        {teams && <span className="ml-auto shrink-0 truncate">{s.programme.title.length > 28 ? "" : s.programme.title}</span>}
+      </div>
+    </div>
+  );
+}
+
+function Hero({ onLive, compact }: { onLive: (key: number) => void; compact: boolean }) {
   const [events, setEvents] = useState<SportEvent[] | null>(null);
   const [infos, setInfos] = useState<Record<string, EventInfo | null>>({});
   const [idx, setIdx] = useState(0);
@@ -137,10 +166,20 @@ function Hero({ onLive }: { onLive: (key: number) => void }) {
     return () => clearInterval(t);
   }, [hover, slides.length]);
 
-  if (events === null) return <div className="mx-6 mt-4 h-[46vh] min-h-[360px] animate-pulse rounded-xl bg-zinc-900" />;
+  if (events === null) return <div className={`mx-6 mt-4 animate-pulse rounded-xl bg-zinc-900 ${compact ? "h-32" : "h-[46vh] min-h-[360px]"}`} />;
   if (slides.length === 0) {
     return (
       <div className="mx-6 mt-4 flex h-40 items-center justify-center gap-3 rounded-xl border text-muted-foreground"><Tv className="size-5" /> Sin eventos deportivos en la guía de las próximas 24 horas.</div>
+    );
+  }
+  // con el reproductor abierto: una fila de tarjetas en lugar del banner
+  if (compact) {
+    return (
+      <div className="mt-4">
+        <Row title={<span className="flex items-center gap-2"><Radio className="size-4 text-red-400" />Deportes hoy</span>}>
+          {events.slice(0, 20).map((s) => <SportCard key={s.programme.title} s={s} info={infos[s.programme.title]} onClick={() => onLive(s.channel.key)} />)}
+        </Row>
+      </div>
     );
   }
   const cur = slides[idx] ?? slides[0];
@@ -250,8 +289,10 @@ function useChannelsByUrl(urls: string[]): Record<string, ChannelView | null> {
 }
 
 // ---------- portada ----------
-export function Home({ onLive, onResume, onOpenVod, hasVod }: {
+export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
   onLive: (key: number) => void; onResume: (p: PlayItem) => void; onOpenVod: (kind: VodKind, id: string) => void; hasVod: boolean;
+  /// hay un reproductor abierto encima: el hero se pliega en una fila
+  playing: boolean;
 }) {
   const hist = useHistory();
   const lists = useFavs();
@@ -303,7 +344,7 @@ export function Home({ onLive, onResume, onOpenVod, hasVod }: {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-12">
-      <Hero onLive={onLive} />
+      <Hero onLive={onLive} compact={playing} />
       {msg && <div className="mx-6 mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">{msg}</div>}
       <div className="mt-6 space-y-7">
         {continueItems.length > 0 && (
