@@ -122,6 +122,11 @@ Abre <http://localhost:1430>: la interfaz corre con datos simulados (`src/mock/`
 
 ## Compilar la app (.app y .dmg en `src-tauri/target/release/bundle`)
 
+La app se firma con la identidad `Apple Development` del Mac (`bundle.macOS.signingIdentity` en `tauri.conf.json`).
+Sin firma estable, cada compilación cambia la firma y macOS vuelve a pedir la contraseña del llavero para la
+"WebCrypto Master Key" de WebKit al reproducir Netflix o Disney+; con firma fija basta con pulsar "Always Allow"
+una vez. Si no tienes certificado, quita esa clave del `tauri.conf.json` (firma ad hoc).
+
 ```bash
 npm run tauri build
 ```

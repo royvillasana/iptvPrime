@@ -127,4 +127,4 @@ export const progress = (p: Programme | null) =>
 let imgPort = 0;
 export const setImgPort = (p: number) => { imgPort = p; };
 const hex = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.toString(16).padStart(2, "0")).join("");
-export const img = (src: string) => (src && imgPort && src.startsWith("http://") ? `http://127.0.0.1:${imgPort}/img/${hex(src)}` : src);
+export const img = (src: string) => (src && imgPort && (src.startsWith("http://") || src.startsWith("https://")) && !src.startsWith("http://127.0.0.1") ? `http://127.0.0.1:${imgPort}/img/${hex(src)}` : src);

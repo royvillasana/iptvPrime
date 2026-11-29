@@ -588,8 +588,10 @@ async fn load_logo_db(app: &AppHandle) -> HashMap<String, String> {
         for a in c["alt_names"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) { names.push(json_str(a)); }
         for n in names {
             let k = logo_key(&n); if k.is_empty() { continue; }
+            let flat = k.replace(' ', "");
             map.entry(format!("{cc}|{k}")).or_insert_with(|| url.clone());
-            map.entry(k).or_insert_with(|| url.clone());
+            map.entry(k.clone()).or_insert_with(|| url.clone());
+            if flat != k { map.entry(format!("{cc}|{flat}")).or_insert_with(|| url.clone()); map.entry(flat).or_insert_with(|| url.clone()); }
         }
     }
     if !map.is_empty() { let _ = std::fs::write(&path, serde_json::to_string(&map).unwrap_or_default()); }
@@ -607,8 +609,9 @@ fn fill_logos(channels: &mut [Channel], db: &HashMap<String, String>) -> usize {
         let cc = country_code(&ch.country).map(|c| c.to_lowercase());
         let no_num = key.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
         let mut cands: Vec<String> = Vec::new();
-        if let Some(cc) = &cc { cands.push(format!("{cc}|{key}")); }
-        cands.push(key.clone());
+        let flat = key.replace(' ', "");
+        if let Some(cc) = &cc { cands.push(format!("{cc}|{key}")); cands.push(format!("{cc}|{flat}")); }
+        cands.push(key.clone()); cands.push(flat);
         if no_num != key && !no_num.is_empty() {
             if let Some(cc) = &cc { cands.push(format!("{cc}|{no_num}")); }
             cands.push(no_num);
@@ -997,8 +1000,10 @@ fn serve_image(req: tiny_http::Request, hex: &str, img_dir: &Path, ua: &str) {
     let data = match std::fs::read(&file) {
         Ok(d) if !d.is_empty() => d,
         _ => {
+            // logos de bases públicas (imgur, Wikimedia…): User-Agent de navegador; los del proveedor, el suyo
+            let public_host = ["imgur.com", "wikimedia.org", "wikipedia.org", "postimg.cc", "ibb.co", "fubo.tv", "cloudfront.net", "githubusercontent.com", "nocookie.net"].iter().any(|h| url.contains(h));
             let client = reqwest::blocking::Client::builder()
-                .user_agent(if ua.is_empty() { "Mozilla/5.0" } else { ua })
+                .user_agent(if public_host || ua.is_empty() { PLUTO_UA } else { ua })
                 .timeout(Duration::from_secs(20)).build();
             let got = client.ok().and_then(|c| c.get(&url).send().ok()).filter(|r| r.status().is_success()).and_then(|r| r.bytes().ok());
             match got {
