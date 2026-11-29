@@ -2755,18 +2755,27 @@ fn reminders_remove(state: State<'_, AppState>, app: AppHandle, id: String) -> V
 /// Aviso nativo de macOS con UNUserNotificationCenter: pide permiso la primera vez (diálogo del sistema) y
 /// luego muestra el aviso. El plugin de Tauri usa NSUserNotificationCenter, que en macOS 26 ya no muestra nada.
 #[cfg(target_os = "macos")]
-fn mac_notify(title: &str, body: &str) -> Result<(), String> {
+fn mac_notify(title: &str, subtitle: &str, body: &str, image: Option<&Path>) -> Result<(), String> {
     use block2::RcBlock;
     use objc2::runtime::Bool;
-    use objc2_foundation::{NSBundle, NSError, NSString};
-    use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
+    use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAttachment, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter};
     unsafe {
         if NSBundle::mainBundle().bundleIdentifier().is_none() { return Err("la app no se ejecuta como bundle".into()); }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
+        if !subtitle.is_empty() { content.setSubtitle(&NSString::from_str(subtitle)); }
         content.setBody(&NSString::from_str(body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
+        // imagen (captura de la emisión o logo del canal): el sistema se queda con el archivo, por eso es una copia temporal
+        if let Some(img) = image {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&img.to_string_lossy()));
+            match UNNotificationAttachment::attachmentWithIdentifier_URL_options_error(&NSString::from_str("imagen"), &url, None) {
+                Ok(att) => content.setAttachments(&NSArray::from_retained_slice(&[att])),
+                Err(e) => { if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[aviso] adjunto rechazado: {e:?}"); } }
+            }
+        }
         let id = NSString::from_str(&format!("guia-iptv-{}", now_ms()));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         let center2 = center.clone();
@@ -2782,15 +2791,53 @@ fn mac_notify(title: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Aviso del sistema: UNUserNotificationCenter en macOS; el plugin de Tauri en el resto.
-fn notify(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+/// Aviso del sistema: UNUserNotificationCenter en macOS (con subtítulo e imagen); el plugin de Tauri en el resto.
+fn notify(app: &AppHandle, title: &str, subtitle: &str, body: &str, image: Option<&Path>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    { let _ = app; return mac_notify(title, body); }
+    { let _ = app; return mac_notify(title, subtitle, body, image); }
     #[allow(unreachable_code)]
     {
         use tauri_plugin_notification::NotificationExt;
-        app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+        let _ = image;
+        app.notification().builder().title(title).body(format!("{subtitle}\n{body}")).show().map_err(|e| e.to_string())
     }
+}
+
+/// "HH:MM" en hora local.
+fn fmt_hm(ms: i64) -> String {
+    let t = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm); }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// Un fotograma de la emisión del canal (ffmpeg, máximo 12 s) como JPEG; None si no se consigue.
+fn grab_frame(url: &str, ua: &str, out: &Path) -> Option<PathBuf> {
+    let ffmpeg = find_ffmpeg()?;
+    let mut child = Command::new(ffmpeg)
+        .args(["-nostdin", "-loglevel", "error", "-y", "-user_agent", ua, "-i", url, "-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "3"])
+        .arg(out).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => { return if st.success() && out.is_file() { Some(out.to_path_buf()) } else { None }; }
+            Ok(None) if start.elapsed() > Duration::from_secs(12) => { let _ = child.kill(); let _ = child.wait(); return None; }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Descarga el logo de un canal a un archivo temporal (png/jpg según el contenido).
+fn fetch_logo(url: &str, ua: &str, base: &Path) -> Option<PathBuf> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return None; }
+    let public = ["imgur.com", "wikimedia.org", "postimg.cc", "ibb.co", "fubo.tv", "cloudfront.net", "githubusercontent.com"].iter().any(|h| url.contains(h));
+    let client = reqwest::blocking::Client::builder().user_agent(if public || ua.is_empty() { PLUTO_UA } else { ua }).timeout(Duration::from_secs(10)).build().ok()?;
+    let bytes = client.get(url).send().ok()?.bytes().ok()?;
+    let ext = match sniff_image_type(&bytes) { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", _ => return None };
+    let out = base.with_extension(ext);
+    std::fs::write(&out, &bytes).ok()?;
+    Some(out)
 }
 
 /// Cada 30 s: aviso nativo 5 min antes de empezar (una vez) y limpieza de los programas ya terminados.
@@ -2810,11 +2857,19 @@ fn check_reminders(app: &AppHandle) {
     }
     for x in to_notify {
         let mins = ((x.start - now) / 60_000).max(0);
-        let body = if mins > 0 { format!("Empieza en {mins} min en {}", x.channel_name) } else { format!("Ya ha empezado en {}", x.channel_name) };
-        let r = notify(app, &x.title, &body);
-        if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[aviso] {} -> {:?}", x.title, r); }
+        let when = format!("{} – {}", fmt_hm(x.start), fmt_hm(x.stop));
+        let body = if mins > 0 { format!("Empieza en {mins} min · {when}") } else { format!("Ya ha empezado · {when}") };
         // también dentro de la app (si está en primer plano, macOS no muestra el aviso del sistema)
-        let _ = app.emit("reminder-due", serde_json::json!({ "reminder": x, "body": body }));
+        let _ = app.emit("reminder-due", serde_json::json!({ "reminder": x, "body": format!("{} · {body}", x.channel_name) }));
+        // el aviso del sistema lleva una captura de la emisión (o el logo del canal): se prepara aparte para no bloquear
+        let (app2, ua, dir) = (app.clone(), state.config.lock().unwrap().user_agent.clone(), state.hls_dir.clone());
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let base = dir.join(format!("aviso-{}.jpg", now_ms()));
+            let image = grab_frame(&x.channel_url, &ua, &base).or_else(|| fetch_logo(&x.logo, &ua, &base));
+            let r = notify(&app2, &x.title, &x.channel_name, &body, image.as_deref());
+            if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[aviso] {} -> {:?} imagen={:?}", x.title, r, image); }
+        });
     }
     if changed { save_reminders(&state); let _ = app.emit("reminders-updated", ()); }
 }
@@ -2913,7 +2968,9 @@ pub fn run() {
             let test = std::env::var("GUIA_NOTIFY_TEST").is_ok();
             if test {
                 let now = now_ms();
-                app.state::<AppState>().reminders.lock().unwrap().push(Reminder { id: format!("test|{now}"), channel_url: "test".into(), channel_name: "Prueba".into(), logo: String::new(), title: "Aviso de prueba de Guía IPTV".into(), start: now + 4 * 60_000, stop: now + 5 * 60_000, notified: false });
+                let url = std::env::var("GUIA_NOTIFY_URL").unwrap_or_default();
+                let logo = std::env::var("GUIA_NOTIFY_LOGO").unwrap_or_default();
+                app.state::<AppState>().reminders.lock().unwrap().push(Reminder { id: format!("test|{now}"), channel_url: url, channel_name: "Canal de prueba".into(), logo, title: "Aviso de prueba de Guía IPTV".into(), start: now + 4 * 60_000, stop: now + 5 * 60_000, notified: false });
             }
             {
                 let h = app.handle().clone();

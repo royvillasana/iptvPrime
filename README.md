@@ -18,8 +18,10 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   30 s y 5 minutos antes manda un aviso nativo de macOS (`UNUserNotificationCenter` vía `objc2-user-notifications`;
   la primera vez el sistema pide permiso. El plugin `tauri-plugin-notification` usa la API antigua y en macOS 26 no
   muestra nada) y además un aviso dentro de la app con "Ver ahora" (macOS oculta el del sistema si la app está en
-  primer plano). La portada los muestra en "Tus recordatorios" con cuenta atrás y "En directo", y desaparecen al
-  terminar el programa.
+  primer plano). El aviso del sistema lleva el título del programa, el canal como subtítulo, "Empieza en N min ·
+  HH:MM – HH:MM" y una imagen: un fotograma de la emisión capturado con ffmpeg en ese momento (máximo 12 s) o, si
+  no se consigue, el logo del canal. La portada los muestra en "Tus recordatorios" con cuenta atrás y "En directo",
+  y desaparecen al terminar el programa.
 - **Parrilla**: la fila del canal que se está reproduciendo se destaca (borde y fondo verdes, "EN REPRODUCCIÓN") y
   se desplaza a la vista al abrirlo.
 - **Pluto TV** (opcional, activado por defecto en ⚙︎): el catálogo gratuito y legal de Pluto TV (películas y series con

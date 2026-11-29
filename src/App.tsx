@@ -13,6 +13,7 @@ import { GridView } from "@/components/GridView";
 import { FacetSidebar } from "@/components/FacetSidebar";
 import { VodView } from "@/components/VodView";
 import { Home } from "@/components/Home";
+import { Logo } from "@/components/Logo";
 import { api, fmtTime, setImgPort, EMPTY_FILTER, PLATFORM_ICONS, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Reminder, type Status, type VodKind } from "@/lib/api";
 import { Bell, Loader2, PanelLeft, Play, RefreshCw, Search, Settings, Tv, X } from "lucide-react";
 
@@ -248,7 +249,7 @@ export default function App() {
       {due && (
         <div className="fixed right-4 top-20 z-[60] w-[380px] rounded-lg border border-sky-500/50 bg-background/95 p-3 shadow-xl backdrop-blur">
           <div className="flex items-start gap-3">
-            <Bell className="mt-0.5 size-5 shrink-0 text-sky-300" />
+            {due.reminder.logo ? <Logo src={due.reminder.logo} size={44} /> : <Bell className="mt-0.5 size-5 shrink-0 text-sky-300" />}
             <div className="min-w-0 flex-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">Recordatorio</div>
               <div className="truncate font-semibold" title={due.reminder.title}>{due.reminder.title}</div>
