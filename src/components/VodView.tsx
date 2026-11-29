@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { newCallout, calloutClass, type Callout } from "@/lib/callouts";
 import { api, PLATFORM_ICONS, PLATFORM_NAMES, platformSearch, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
 import { Film, Languages, Loader2, Play, Search, Star, X } from "lucide-react";
 import { genreIcon, AllIcon } from "@/lib/icons";
@@ -78,13 +79,14 @@ export function groupVersions(items: Item[], catName: (id: string) => string): I
   return out;
 }
 
-export function Poster({ item, onClick, sub }: { item: Item; onClick: () => void; sub?: string }) {
+export function Poster({ item, onClick, sub, callout }: { item: Item; onClick: () => void; sub?: string; callout?: Callout | null }) {
   return (
     <div onClick={onClick} className="group w-[150px] cursor-pointer">
       <div className="relative aspect-[2/3] overflow-hidden rounded-lg bg-muted">
         {item.poster ? <img src={img(item.poster)} alt="" loading="lazy" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-muted-foreground"><Film /></div>}
         {item.rating > 0 && <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded bg-black/70 px-1 text-[11px]"><Star className="size-3 fill-yellow-400 text-yellow-400" />{item.rating.toFixed(1)}</span>}
         {item.source && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold uppercase tracking-wide">{item.source}</span>}
+        {callout && <span className={`absolute bottom-1 left-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${calloutClass(callout)}`}>{callout.text}</span>}
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={item.name}>{item.name.replace(/\s*\(\d{4}\)\s*$/, "")}</div>
       <div className="flex items-center gap-1 truncate text-xs text-muted-foreground">
@@ -240,7 +242,7 @@ export function VodView({ kind, onPlay, tmdb, openId, onOpened }: { kind: VodKin
         </div>
         {error && <div className="p-4 text-sm text-red-400">{error}</div>}
         <div className="flex flex-wrap gap-4 overflow-y-auto p-4">
-          {filtered.slice(0, limit).map((it) => <Poster key={it.id} item={it} onClick={() => setSel(it)} />)}
+          {filtered.slice(0, limit).map((it) => <Poster key={it.id} item={it} onClick={() => setSel(it)} callout={newCallout(it.added)} />)}
           <div ref={sentinel} className="h-1 w-full" />
         </div>
       </div>

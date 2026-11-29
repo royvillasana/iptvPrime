@@ -42,7 +42,10 @@
     "allow-history-remove",
     "allow-channel-by-url",
     "allow-sports-events",
-    "allow-platform-hide"
+    "allow-platform-hide",
+    "allow-reminders-list",
+    "allow-reminders-set",
+    "allow-reminders-remove"
   ],
   "webviews": [
     "main"

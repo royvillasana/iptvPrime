@@ -200,6 +200,9 @@ pub struct AppState {
     platforms_path: PathBuf,
     /// webview de plataforma visible dentro de la ventana principal y alto de la cabecera que deja libre (px lógicos)
     platform_shown: Mutex<Option<(String, f64)>>,
+    /// recordatorios de programas futuros ("Recordar"), con aviso 5 min antes
+    reminders: Mutex<Vec<Reminder>>,
+    reminders_path: PathBuf,
 }
 
 // ---------- utilidades ----------
@@ -2661,6 +2664,85 @@ fn platform_hide(app: AppHandle, state: State<'_, AppState>) {
     if let Some((label, _)) = shown { if let Some(w) = app.get_webview(&label) { let _ = w.hide(); } }
 }
 
+// ---------- Recordatorios ("Recordar" en programas futuros) ----------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reminder {
+    /// "<url del canal>|<inicio ms>"
+    pub id: String,
+    pub channel_url: String,
+    pub channel_name: String,
+    pub logo: String,
+    pub title: String,
+    pub start: i64,
+    pub stop: i64,
+    /// ya se mostró el aviso de "empieza en 5 min"
+    pub notified: bool,
+}
+
+fn save_reminders(state: &AppState) {
+    let r = state.reminders.lock().unwrap();
+    if let Some(dir) = state.reminders_path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(&state.reminders_path, serde_json::to_string(&*r).unwrap_or_default());
+}
+
+#[tauri::command]
+fn reminders_list(state: State<'_, AppState>) -> Vec<Reminder> {
+    let mut v = state.reminders.lock().unwrap().clone();
+    v.sort_by_key(|r| r.start);
+    v
+}
+
+/// Añade (o sustituye) un recordatorio; como mucho 200.
+#[tauri::command]
+fn reminders_set(state: State<'_, AppState>, app: AppHandle, mut item: Reminder) -> Vec<Reminder> {
+    item.id = format!("{}|{}", item.channel_url, item.start);
+    item.notified = false;
+    {
+        let mut r = state.reminders.lock().unwrap();
+        r.retain(|x| x.id != item.id);
+        r.push(item);
+        r.sort_by_key(|x| x.start);
+        r.truncate(200);
+    }
+    save_reminders(&state);
+    let _ = app.emit("reminders-updated", ());
+    state.reminders.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn reminders_remove(state: State<'_, AppState>, app: AppHandle, id: String) -> Vec<Reminder> {
+    state.reminders.lock().unwrap().retain(|x| x.id != id);
+    save_reminders(&state);
+    let _ = app.emit("reminders-updated", ());
+    state.reminders.lock().unwrap().clone()
+}
+
+/// Cada 30 s: aviso nativo 5 min antes de empezar (una vez) y limpieza de los programas ya terminados.
+fn check_reminders(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let state = app.state::<AppState>();
+    let now = now_ms();
+    let mut to_notify: Vec<Reminder> = Vec::new();
+    let mut changed = false;
+    {
+        let mut r = state.reminders.lock().unwrap();
+        let before = r.len();
+        r.retain(|x| x.stop > now - 60_000);
+        changed |= r.len() != before;
+        for x in r.iter_mut() {
+            if !x.notified && x.start - now <= 5 * 60_000 && x.start > now - 10 * 60_000 { x.notified = true; changed = true; to_notify.push(x.clone()); }
+        }
+    }
+    for x in to_notify {
+        let mins = ((x.start - now) / 60_000).max(0);
+        let body = if mins > 0 { format!("Empieza en {mins} min en {}", x.channel_name) } else { format!("Ya ha empezado en {}", x.channel_name) };
+        let _ = app.notification().builder().title(&x.title).body(&body).show();
+    }
+    if changed { save_reminders(&state); let _ = app.emit("reminders-updated", ()); }
+}
+
 /// Lo llama el script inyectado en la ventana de una plataforma con su fila "Seguir viendo".
 #[tauri::command]
 fn platform_report(webview: tauri::Webview, state: State<'_, AppState>, app: AppHandle, platform: String, items: Vec<PlatItem>) -> Result<(), String> {
@@ -2697,6 +2779,7 @@ fn open_external(url: String, app_name: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let config_dir = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir());
             let config_path = config_dir.join("config.json");
@@ -2707,6 +2790,8 @@ pub fn run() {
             let favs_path = config_dir.join("favorites.json");
             let mut favs: Vec<FavList> = std::fs::read_to_string(&favs_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if favs.is_empty() { favs.push(FavList { id: "favoritos".into(), name: "Favoritos".into(), items: Vec::new() }); }
+            let reminders_path = config_dir.join("reminders.json");
+            let reminders: Vec<Reminder> = std::fs::read_to_string(&reminders_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             let platforms_path = config_dir.join("platforms.json");
             let platforms: HashMap<String, Vec<PlatItem>> = std::fs::read_to_string(&platforms_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             let history_path = config_dir.join("history.json");
@@ -2742,8 +2827,17 @@ pub fn run() {
                 platforms: Mutex::new(platforms),
                 platforms_path,
                 platform_shown: Mutex::new(None),
+                reminders: Mutex::new(reminders),
+                reminders_path,
                 server_ua,
             });
+            // recordatorios: comprobación cada 30 s
+            {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop { check_reminders(&h); tokio::time::sleep(Duration::from_secs(30)).await; }
+                });
+            }
             // el webview de Netflix/Disney+ sigue el tamaño de la ventana
             if let Some(main) = app.get_webview_window("main") {
                 let h = app.handle().clone();
@@ -2761,7 +2855,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
-            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_hide, platform_report, platforms_list,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_hide, platform_report, platforms_list, reminders_list, reminders_set, reminders_remove,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
             history_list, history_set, history_remove, channel_by_url, sports_events

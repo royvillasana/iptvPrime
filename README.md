@@ -10,6 +10,13 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   **Canales más vistos** (por tiempo de visionado), **Canales favoritos**, tus listas con películas y series, y
   películas y series añadidas recientemente y por género. El historial se guarda en `history.json` junto a la
   configuración (`history_list`, `history_set`, `history_remove`); los eventos salen de `sports_events`.
+- **Avisos en las tarjetas** (idea de los "callouts" de Netflix): "Empieza en 12 min", "Recién empezado",
+  "Termina en 8 min" en canales, próximas emisiones y portada, y "Nuevo" en películas y series añadidas en los
+  últimos 7 días (`src/lib/callouts.ts`).
+- **Recordar**: campana en las próximas emisiones, en la tarjeta del canal ("Después: …") y en el hero de la
+  portada. Los recordatorios se guardan en `reminders.json` (`reminders_list/set/remove`); la app comprueba cada
+  30 s y manda un aviso nativo de macOS 5 minutos antes (plugin `tauri-plugin-notification`); la portada los
+  muestra en "Tus recordatorios" con cuenta atrás y "En directo", y desaparecen al terminar el programa.
 - **Pluto TV** (opcional, activado por defecto en ⚙︎): el catálogo gratuito y legal de Pluto TV (películas y series con
   anuncios, HLS sin DRM, según el país) se suma a las listas del proveedor en **Películas** y **Series**, con sus categorías
   ("Pluto TV - Acción"…), fichas, temporadas y episodios, y la etiqueta "Pluto TV" en el póster. Sirve para tener

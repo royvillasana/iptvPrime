@@ -48,6 +48,8 @@ export const platformSearch = (name: string, title: string) => {
   const q = encodeURIComponent(title.replace(/\s*\(\d{4}\)\s*$/, "").trim());
   return name === "disney" ? `/search?q=${q}` : name === "prime" ? `/search/ref=atv_nb_sr?phrase=${q}` : `/search?q=${q}`;
 };
+/// Recordatorio de un programa futuro (aviso nativo 5 min antes)
+export interface Reminder { id: string; channelUrl: string; channelName: string; logo: string; title: string; start: number; stop: number; notified: boolean }
 export interface VodInfo { plot: string; director: string; genres: string[]; cast: { name: string; role: string; pic: string }[]; related: RelatedItem[]; year: string; duration: string; rating: number }
 export interface AltSource { label: string; lang: string; url: string }
 export interface SubHint { kind: VodKind; tmdbId: string; season?: number; episode?: number; lang?: string }
@@ -94,6 +96,9 @@ export const api = {
   showPlatform: (name: string, path?: string) => { window.dispatchEvent(new CustomEvent("open-platform", { detail: { name, path } })); },
   /// "Seguir viendo" leído de las ventanas de las plataformas, por plataforma
   platformsList: () => invoke<Record<string, PlatItem[]>>("platforms_list"),
+  remindersList: () => invoke<Reminder[]>("reminders_list"),
+  remindersSet: (item: Reminder) => invoke<Reminder[]>("reminders_set", { item }),
+  remindersRemove: (id: string) => invoke<Reminder[]>("reminders_remove", { id }),
   favLists: () => invoke<FavList[]>("fav_lists"),
   favCreate: (name: string) => invoke<FavList[]>("fav_create", { name }),
   favRename: (id: string, name: string) => invoke<FavList[]>("fav_rename", { id, name }),

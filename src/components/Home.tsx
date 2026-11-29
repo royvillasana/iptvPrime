@@ -6,12 +6,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Logo } from "./Logo";
 import { Poster, groupVersions, normalize, splitList, str, type Item } from "./VodView";
-import { api, fmtDay, fmtTime, img, progress, PLATFORM_ICONS, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type SportEvent, type VodKind } from "@/lib/api";
+import { api, fmtDay, fmtTime, img, progress, PLATFORM_ICONS, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type Reminder, type SportEvent, type VodKind } from "@/lib/api";
 import { findEvent, type EventInfo } from "@/lib/sports";
 import { history, useHistory } from "@/lib/history";
+import { reminders, useReminders } from "@/lib/reminders";
+import { liveCallout, calloutClass } from "@/lib/callouts";
+import { RemindButton } from "./RemindButton";
 import { useFavs } from "@/lib/favs";
 import { sportIcon } from "@/lib/icons";
-import { ChevronLeft, ChevronRight, Film, Play, Radio, Star, Tv, X } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, Film, Play, Radio, Star, Tv, X } from "lucide-react";
 
 // ---------- datos compartidos (se piden una vez por sesión; la portada se monta cada vez que se entra) ----------
 const vodCache: Partial<Record<VodKind, { at: number; items: Item[] }>> = {};
@@ -91,12 +94,33 @@ function PlatformCard({ p, it }: { p: string; it: PlatItem }) {
   );
 }
 
+/// Recordatorio en la portada: cuenta atrás o "En directo", y clic para abrir el canal.
+function ReminderCard({ r, onOpen }: { r: Reminder; onOpen: () => void }) {
+  const now = Date.now();
+  const live = r.start <= now && now < r.stop;
+  const mins = Math.max(0, Math.ceil((r.start - now) / 60_000));
+  const when = live ? "En directo" : mins < 60 ? `Empieza en ${mins} min` : `${fmtDay(r.start)} · ${fmtTime(r.start)}`;
+  return (
+    <div className="group relative w-[260px] shrink-0 cursor-pointer" onClick={onOpen} title={live ? "Ver ahora" : "Abrir el canal"}>
+      <div className={`flex aspect-video flex-col justify-between overflow-hidden rounded-lg border p-3 transition-colors ${live ? "border-red-500/60 bg-red-950/40" : "border-border bg-zinc-900 group-hover:bg-zinc-800"}`}>
+        <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
+          <span className={live ? "flex items-center gap-1 text-red-400" : "text-sky-300"}>{live && <span className="size-1.5 animate-pulse rounded-full bg-red-500" />}{when}</span>
+          <button type="button" onClick={(e) => { e.stopPropagation(); reminders.remove(r.id); }} title="Quitar recordatorio" className="rounded-full bg-black/40 p-1 opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100"><X className="size-3" /></button>
+        </div>
+        <div className="line-clamp-2 text-sm font-semibold leading-snug">{r.title}</div>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground"><Logo src={r.logo} size={22} /><span className="truncate">{r.channelName}</span><span className="ml-auto shrink-0">{fmtTime(r.start)} – {fmtTime(r.stop)}</span></div>
+      </div>
+    </div>
+  );
+}
+
 function ChannelTile({ name, logo, now, sub, onClick }: { name: string; logo: string; now: ChannelView["now"]; sub?: string; onClick: () => void }) {
   return (
     <div className="group w-[200px] shrink-0 cursor-pointer" onClick={onClick}>
       <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-zinc-900 transition-colors group-hover:bg-zinc-800">
         <Logo src={logo} size={64} />
         {now && <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/60 px-1.5 text-[10px] font-bold tracking-wider text-red-400"><span className="size-1.5 animate-pulse rounded-full bg-red-500" />EN VIVO</span>}
+        {(() => { const c = liveCallout(now); return c ? <span className={`absolute right-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold ${calloutClass(c)}`}>{c.text}</span> : null; })()}
         {now && <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div className="h-full bg-emerald-500" style={{ width: `${progress(now)}%` }} /></div>}
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={name}>{name}</div>
@@ -127,6 +151,7 @@ function SportCard({ s, info, onClick }: { s: SportEvent; info: EventInfo | null
       <div className="flex items-center gap-2 text-[10px]">
         {s.live ? <span className="flex items-center gap-1 font-bold tracking-wider text-red-400"><span className="size-1.5 animate-pulse rounded-full bg-red-500" />EN DIRECTO{info?.state === "in" && info.clock ? ` · ${info.clock}` : ""}</span>
           : <span className="text-muted-foreground">{fmtDay(s.programme.start)} · {fmtTime(s.programme.start)}</span>}
+        {(() => { const c = liveCallout(s.programme); return c ? <span className={`rounded px-1.5 py-0.5 font-semibold ${calloutClass(c)}`}>{c.text}</span> : null; })()}
         <span className="min-w-0 flex-1 truncate text-right text-muted-foreground">{info?.leagueName || s.channel.sport || "Deportes"}</span>
       </div>
       {teams ? (
@@ -241,6 +266,7 @@ function Hero({ onLive, compact }: { onLive: (key: number) => void; compact: boo
 
           <div className="flex items-center gap-3 pt-1">
             <Button size="lg" className="bg-white text-black hover:bg-zinc-200" onClick={() => onLive(cur.channel.key)}><Play className="fill-current" /> {live ? "Ver ahora" : "Ver canal"}</Button>
+            {!live && <RemindButton ch={cur.channel} p={cur.programme} size="lg" label />}
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <Logo src={cur.channel.logo} size={28} />
               <span className="truncate">{cur.channel.name}</span>
@@ -310,6 +336,7 @@ export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
   playing: boolean;
 }) {
   const hist = useHistory();
+  const myReminders = useReminders();
   // "Seguir viendo" de Netflix / Disney+: lo manda la ventana de cada plataforma cuando se abre
   const [plat, setPlat] = useState<Record<string, PlatItem[]>>({});
   useEffect(() => {
@@ -323,6 +350,7 @@ export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
   const [movies, setMovies] = useState<Item[]>([]);
   const [series, setSeries] = useState<Item[]>([]);
   const [msg, setMsg] = useState("");
+  const openReminder = (r: Reminder) => api.channelByUrl(r.channelUrl).then((c) => { if (c) onLive(c.key); else setMsg("Ese canal ya no está en la lista"); }).catch(() => {});
 
   useEffect(() => {
     if (!hasVod) return;
@@ -371,6 +399,11 @@ export function Home({ onLive, onResume, onOpenVod, hasVod, playing }: {
       <Hero onLive={onLive} compact={playing} />
       {msg && <div className="mx-6 mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">{msg}</div>}
       <div className="mt-6 space-y-7">
+        {myReminders.length > 0 && (
+          <Row title={<span className="flex items-center gap-2"><Bell className="size-4 text-sky-300" />Tus recordatorios</span>} hint="Aviso 5 minutos antes de empezar">
+            {myReminders.map((r) => <ReminderCard key={r.id} r={r} onOpen={() => openReminder(r)} />)}
+          </Row>
+        )}
         {continueItems.length > 0 && (
           <Row title="Seguir viendo">
             {continueItems.map((h) => <ContinueCard key={h.kind + h.id} h={h} onPlay={() => h.play && onResume({ ...h.play, resume: h.position })} onRemove={() => history.remove(h.kind, h.id)} />)}

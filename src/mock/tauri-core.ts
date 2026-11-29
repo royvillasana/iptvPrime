@@ -22,9 +22,13 @@ let hist: Record<string, unknown>[] = [
   { kind: "live", id: channels[8].url, name: channels[8].name, subtitle: channels[8].group, poster: "", updated: now - 2000, position: 0, duration: 0, plays: 5, seconds: 9000, key: 8, play: null },
 ];
 type Args = Record<string, unknown>;
+let mockReminders: { id: string }[] = [];
 const handlers: Record<string, (a: Args) => unknown> = {
   open_platform: (a: Args) => { if (a.path) window.open((a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com") + a.path, "_blank"); },
   platform_hide: () => undefined,
+  reminders_list: () => mockReminders,
+  reminders_set: (a: Args) => { const it = a.item as { id: string }; mockReminders = [...mockReminders.filter((r) => r.id !== it.id), it]; return mockReminders; },
+  reminders_remove: (a: Args) => { mockReminders = mockReminders.filter((r) => r.id !== a.id); return mockReminders; },
   platforms_list: () => ({
     netflix: [
       { title: "Berlín", path: "/watch/81569436", image: "https://picsum.photos/seed/berlin/640/360", progress: 42 },
