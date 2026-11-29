@@ -15,8 +15,13 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   últimos 7 días (`src/lib/callouts.ts`).
 - **Recordar**: campana en las próximas emisiones, en la tarjeta del canal ("Después: …") y en el hero de la
   portada. Los recordatorios se guardan en `reminders.json` (`reminders_list/set/remove`); la app comprueba cada
-  30 s y manda un aviso nativo de macOS 5 minutos antes (plugin `tauri-plugin-notification`); la portada los
-  muestra en "Tus recordatorios" con cuenta atrás y "En directo", y desaparecen al terminar el programa.
+  30 s y 5 minutos antes manda un aviso nativo de macOS (`UNUserNotificationCenter` vía `objc2-user-notifications`;
+  la primera vez el sistema pide permiso. El plugin `tauri-plugin-notification` usa la API antigua y en macOS 26 no
+  muestra nada) y además un aviso dentro de la app con "Ver ahora" (macOS oculta el del sistema si la app está en
+  primer plano). La portada los muestra en "Tus recordatorios" con cuenta atrás y "En directo", y desaparecen al
+  terminar el programa.
+- **Parrilla**: la fila del canal que se está reproduciendo se destaca (borde y fondo verdes, "EN REPRODUCCIÓN") y
+  se desplaza a la vista al abrirlo.
 - **Pluto TV** (opcional, activado por defecto en ⚙︎): el catálogo gratuito y legal de Pluto TV (películas y series con
   anuncios, HLS sin DRM, según el país) se suma a las listas del proveedor en **Películas** y **Series**, con sus categorías
   ("Pluto TV - Acción"…), fichas, temporadas y episodios, y la etiqueta "Pluto TV" en el póster. Sirve para tener

@@ -45,7 +45,8 @@
     "allow-platform-hide",
     "allow-reminders-list",
     "allow-reminders-set",
-    "allow-reminders-remove"
+    "allow-reminders-remove",
+    "notification:default"
   ],
   "webviews": [
     "main"

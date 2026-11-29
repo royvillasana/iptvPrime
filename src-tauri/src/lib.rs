@@ -2752,9 +2752,49 @@ fn reminders_remove(state: State<'_, AppState>, app: AppHandle, id: String) -> V
     state.reminders.lock().unwrap().clone()
 }
 
+/// Aviso nativo de macOS con UNUserNotificationCenter: pide permiso la primera vez (diálogo del sistema) y
+/// luego muestra el aviso. El plugin de Tauri usa NSUserNotificationCenter, que en macOS 26 ya no muestra nada.
+#[cfg(target_os = "macos")]
+fn mac_notify(title: &str, body: &str) -> Result<(), String> {
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter};
+    unsafe {
+        if NSBundle::mainBundle().bundleIdentifier().is_none() { return Err("la app no se ejecuta como bundle".into()); }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let id = NSString::from_str(&format!("guia-iptv-{}", now_ms()));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let center2 = center.clone();
+        let after_auth = RcBlock::new(move |granted: Bool, err: *mut NSError| {
+            let debug = std::env::var("GUIA_DEBUG").is_ok();
+            if debug { eprintln!("[aviso] autorización: granted={} err={}", granted.as_bool(), if err.is_null() { "no".to_string() } else { format!("{:?}", &*err) }); }
+            if !granted.as_bool() { return; }
+            let done = RcBlock::new(move |err: *mut NSError| { if debug { eprintln!("[aviso] añadido: err={}", if err.is_null() { "no".to_string() } else { format!("{:?}", &*err) }); } });
+            center2.addNotificationRequest_withCompletionHandler(&request, Some(&done));
+        });
+        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &after_auth);
+    }
+    Ok(())
+}
+
+/// Aviso del sistema: UNUserNotificationCenter en macOS; el plugin de Tauri en el resto.
+fn notify(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    { let _ = app; return mac_notify(title, body); }
+    #[allow(unreachable_code)]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+    }
+}
+
 /// Cada 30 s: aviso nativo 5 min antes de empezar (una vez) y limpieza de los programas ya terminados.
 fn check_reminders(app: &AppHandle) {
-    use tauri_plugin_notification::NotificationExt;
     let state = app.state::<AppState>();
     let now = now_ms();
     let mut to_notify: Vec<Reminder> = Vec::new();
@@ -2771,7 +2811,10 @@ fn check_reminders(app: &AppHandle) {
     for x in to_notify {
         let mins = ((x.start - now) / 60_000).max(0);
         let body = if mins > 0 { format!("Empieza en {mins} min en {}", x.channel_name) } else { format!("Ya ha empezado en {}", x.channel_name) };
-        let _ = app.notification().builder().title(&x.title).body(&body).show();
+        let r = notify(app, &x.title, &body);
+        if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[aviso] {} -> {:?}", x.title, r); }
+        // también dentro de la app (si está en primer plano, macOS no muestra el aviso del sistema)
+        let _ = app.emit("reminder-due", serde_json::json!({ "reminder": x, "body": body }));
     }
     if changed { save_reminders(&state); let _ = app.emit("reminders-updated", ()); }
 }
@@ -2864,7 +2907,11 @@ pub fn run() {
                 reminders_path,
                 server_ua,
             });
-            // recordatorios: comprobación cada 30 s
+            // recordatorios: comprobación cada 30 s (GUIA_NOTIFY_TEST=1 manda un aviso de prueba al arrancar)
+            if std::env::var("GUIA_NOTIFY_TEST").is_ok() {
+                let r = notify(app.handle(), "Guía IPTV", "Aviso de prueba: los recordatorios funcionan");
+                eprintln!("[aviso] prueba -> {:?}", r);
+            }
             {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {

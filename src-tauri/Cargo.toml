@@ -26,6 +26,13 @@ tokio = { version = "1", features = ["time", "sync"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-notification = "2"
 
+# Avisos nativos en macOS con UNUserNotificationCenter (el plugin usa la API antigua y en macOS 26 no muestra nada)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = "0.3"
+block2 = "0.6"
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -13,8 +13,8 @@ import { GridView } from "@/components/GridView";
 import { FacetSidebar } from "@/components/FacetSidebar";
 import { VodView } from "@/components/VodView";
 import { Home } from "@/components/Home";
-import { api, fmtTime, setImgPort, EMPTY_FILTER, PLATFORM_ICONS, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
-import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
+import { api, fmtTime, setImgPort, EMPTY_FILTER, PLATFORM_ICONS, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Reminder, type Status, type VodKind } from "@/lib/api";
+import { Bell, Loader2, PanelLeft, Play, RefreshCw, Search, Settings, Tv, X } from "lucide-react";
 
 type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series" | "netflix" | "disney" | "crunchyroll";
 const PLATFORM_MODES: Mode[] = ["netflix", "disney", "crunchyroll"];
@@ -44,6 +44,14 @@ export default function App() {
   const isPlatform = PLATFORM_MODES.includes(mode);
   const headerRef = useRef<HTMLElement>(null);
   const [platErr, setPlatErr] = useState("");
+  // aviso de recordatorio dentro de la app (macOS no muestra el del sistema si la app está en primer plano)
+  const [due, setDue] = useState<{ reminder: Reminder; body: string } | null>(null);
+  useEffect(() => {
+    const un = listen<{ reminder: Reminder; body: string }>("reminder-due", (e) => setDue(e.payload));
+    return () => { un.then((f) => f()); };
+  }, []);
+  useEffect(() => { if (!due) return; const t = setTimeout(() => setDue(null), 90_000); return () => clearTimeout(t); }, [due]);
+  const watchDue = () => { const r = due?.reminder; setDue(null); if (!r) return; api.channelByUrl(r.channelUrl).then((c) => { if (c) { setMode("home"); openLive(c.key); } }).catch(() => {}); };
 
   // Netflix / Disney+ como webview dentro de la ventana, justo debajo de la cabecera
   const showPlatform = useCallback((name: string, path?: string) => {
@@ -213,7 +221,7 @@ export default function App() {
       {!isPlatform && <div className="flex min-h-0 flex-1">
         {mode === "home" && <Home onLive={openLive} onResume={playVod} onOpenVod={(kind, id) => { setVodOpen({ kind, id }); setMode(kind); }} hasVod={(status?.vod ?? 0) > 0} playing={playing !== null} />}
         {isLive && sidebar && <FacetSidebar filter={filter} onChange={setFilter} refreshKey={refreshKey} />}
-        {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} /></div>}
+        {mode === "grid" && <div className="min-h-0 min-w-0 flex-1"><GridView q={q} filter={filter} onlyEpg={onlyEpg} onOpen={openLive} refreshKey={refreshKey} playingKey={playing?.kind === "live" ? playing.key ?? null : null} /></div>}
         {(mode === "now" || mode === "later" || mode === "channel") && (
           <main className="grid flex-1 content-start gap-3 overflow-y-auto px-4 pb-10 pt-3 [grid-template-columns:repeat(auto-fill,minmax(330px,1fr))] [grid-auto-rows:max-content]">
             {searching && items.length === 0 && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-28" />)}
@@ -237,6 +245,23 @@ export default function App() {
           openId={vodOpen?.kind === mode ? vodOpen.id : undefined} onOpened={() => setVodOpen(null)} />}
       </div>}
 
+      {due && (
+        <div className="fixed right-4 top-20 z-[60] w-[380px] rounded-lg border border-sky-500/50 bg-background/95 p-3 shadow-xl backdrop-blur">
+          <div className="flex items-start gap-3">
+            <Bell className="mt-0.5 size-5 shrink-0 text-sky-300" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">Recordatorio</div>
+              <div className="truncate font-semibold" title={due.reminder.title}>{due.reminder.title}</div>
+              <div className="text-xs text-muted-foreground">{due.body}</div>
+              <div className="mt-2 flex gap-2">
+                <Button size="sm" onClick={watchDue}><Play /> Ver ahora</Button>
+                <Button size="sm" variant="ghost" onClick={() => setDue(null)}>Cerrar</Button>
+              </div>
+            </div>
+            <button type="button" onClick={() => setDue(null)} className="rounded p-1 text-muted-foreground hover:bg-accent" title="Cerrar"><X className="size-4" /></button>
+          </div>
+        </div>
+      )}
       {status && (
         <SettingsDialog open={cfgOpen} onOpenChange={setCfgOpen} config={status.config} onSave={saveConfig} saving={saving} />
       )}

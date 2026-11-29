@@ -15,7 +15,9 @@ const BUFFER = 8;
 const startOfDay = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
 const fmtDate = (ms: number) => new Date(ms).toLocaleDateString("es", { weekday: "short", day: "2-digit", month: "2-digit" });
 
-export function GridView({ q, filter, onlyEpg, onOpen, refreshKey }: {
+export function GridView({ q, filter, onlyEpg, onOpen, refreshKey, playingKey }: {
+  /// canal que se está reproduciendo: su fila se destaca y se trae a la vista
+  playingKey?: number | null;
   q: string; filter: Filter; onlyEpg: boolean; onOpen: (key: number) => void; refreshKey: number;
 }) {
   const [dayOffset, setDayOffset] = useState(0);
@@ -25,6 +27,17 @@ export function GridView({ q, filter, onlyEpg, onOpen, refreshKey }: {
   const [viewH, setViewH] = useState(600);
   const [now, setNow] = useState(Date.now());
   const ref = useRef<HTMLDivElement>(null);
+  // al abrir un canal, su fila se coloca a la vista (una vez por canal)
+  const lastScrolledKey = useRef<number | null>(null);
+  useEffect(() => {
+    if (playingKey === null || playingKey === undefined || lastScrolledKey.current === playingKey || !ref.current) return;
+    const idx = rows.findIndex((r) => r.key === playingKey);
+    if (idx < 0) return;
+    lastScrolledKey.current = playingKey;
+    const el = ref.current;
+    const y = HEADER_H + idx * ROW_H;
+    if (y < el.scrollTop || y + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+  }, [playingKey, rows]);
   const didAutoScroll = useRef(false);
 
   const from = useMemo(() => startOfDay(new Date()) + dayOffset * 86_400_000, [dayOffset]);
@@ -92,13 +105,13 @@ export function GridView({ q, filter, onlyEpg, onOpen, refreshKey }: {
           {rows.slice(first, last).map((r, i) => {
             const idx = first + i;
             return (
-              <div key={r.key} className="absolute flex border-b" style={{ top: HEADER_H + idx * ROW_H, height: ROW_H, width: LEFT_W + totalW }}>
-                <div className="sticky left-0 z-20 flex shrink-0 cursor-pointer items-center gap-2 border-r bg-background px-2 hover:bg-accent"
+              <div key={r.key} className={`absolute flex border-b ${r.key === playingKey ? "bg-emerald-500/10 ring-1 ring-inset ring-emerald-500/60" : ""}`} style={{ top: HEADER_H + idx * ROW_H, height: ROW_H, width: LEFT_W + totalW }}>
+                <div className={`sticky left-0 z-20 flex shrink-0 cursor-pointer items-center gap-2 border-r px-2 hover:bg-accent ${r.key === playingKey ? "border-l-4 border-l-emerald-500 bg-emerald-950" : "bg-background"}`}
                   style={{ width: LEFT_W }} onClick={() => onOpen(r.key)} title={`${r.name} · ${r.group}`}>
                   <Logo src={r.logo} size={40} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{r.name}</div>
-                    <div className="truncate text-[11px] text-muted-foreground">{r.group}</div>
+                    <div className={`truncate text-sm font-medium ${r.key === playingKey ? "text-emerald-300" : ""}`}>{r.name}</div>
+                    <div className="truncate text-[11px] text-muted-foreground">{r.key === playingKey ? <span className="font-bold tracking-wider text-emerald-400">EN REPRODUCCIÓN</span> : r.group}</div>
                   </div>
                   <FavButton item={{ kind: "live", id: r.url, name: r.name, icon: r.logo, ext: "" }} className="size-7 shrink-0" />
                 </div>
