@@ -331,7 +331,7 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   );
 
   const video = (
-    <video ref={videoRef} controls controlsList="nofullscreen" playsInline muted={multi && audioSlot === 1} className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
+    <video ref={videoRef} controls controlsList="nofullscreen" playsInline muted={multi && audioSlot === 1} className={theater ? "h-full w-full bg-black" : "h-full max-h-full w-full rounded-lg bg-black object-contain"} onError={() => d && onError(srcUrl || d.url)}>
       {extSubs.map((t) => <track key={t.url} kind="subtitles" src={t.url} label={t.label} srcLang={t.lang} />)}
     </video>
   );
@@ -445,9 +445,10 @@ export function NowPanel({ item, onClose, onSelect, players, ffmpeg, filter, onl
   }
 
   return (
-    <div className={`grid h-[48vh] gap-4 border-b px-4 py-3 ${multi ? "grid-cols-[3fr_2fr]" : "grid-cols-2"}`}>
-      <div className={`relative min-h-0 ${multi ? "grid grid-cols-2 gap-2" : ""}`}>
-        <div className="relative min-h-0">
+    <div className={`grid h-[48vh] gap-4 overflow-hidden border-b px-4 py-3 ${multi ? "grid-cols-[3fr_2fr]" : "grid-cols-2"}`}>
+      {/* el vídeo ocupa exactamente la altura del panel (sin h-full tomaba su proporción 16:9 y desbordaba sobre la parrilla) */}
+      <div className={`relative h-full min-h-0 ${multi ? "grid grid-cols-2 gap-2" : ""}`}>
+        <div className="relative h-full min-h-0">
           {video}
           {pickBanner}
           <div className="absolute left-1/2 top-2 flex -translate-x-1/2 gap-1 opacity-70 transition-opacity hover:opacity-100">

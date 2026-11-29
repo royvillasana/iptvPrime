@@ -2908,13 +2908,17 @@ pub fn run() {
                 server_ua,
             });
             // recordatorios: comprobación cada 30 s (GUIA_NOTIFY_TEST=1 manda un aviso de prueba al arrancar)
-            if std::env::var("GUIA_NOTIFY_TEST").is_ok() {
-                let r = notify(app.handle(), "Guía IPTV", "Aviso de prueba: los recordatorios funcionan");
-                eprintln!("[aviso] prueba -> {:?}", r);
+            // GUIA_NOTIFY_TEST=1: recordatorio de prueba que vence en 4 min; el primer chequeo se retrasa 15 s para
+            // poder dejar la app en segundo plano (macOS no muestra avisos del sistema a la app en primer plano)
+            let test = std::env::var("GUIA_NOTIFY_TEST").is_ok();
+            if test {
+                let now = now_ms();
+                app.state::<AppState>().reminders.lock().unwrap().push(Reminder { id: format!("test|{now}"), channel_url: "test".into(), channel_name: "Prueba".into(), logo: String::new(), title: "Aviso de prueba de Guía IPTV".into(), start: now + 4 * 60_000, stop: now + 5 * 60_000, notified: false });
             }
             {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
+                    if test { tokio::time::sleep(Duration::from_secs(15)).await; }
                     loop { check_reminders(&h); tokio::time::sleep(Duration::from_secs(30)).await; }
                 });
             }

@@ -65,9 +65,9 @@ export function SecondPlayer({ channelKey, audio, ffmpeg, onAudio, onSwap, onClo
   useEffect(() => { const v = videoRef.current; if (v) v.muted = !audio; }, [audio]);
 
   return (
-    <div className={`group relative min-h-0 ${theater ? "h-full w-full" : ""}`}>
-      <video ref={videoRef} controls playsInline muted={!audio} onError={() => detail && onError(detail.url)}
-        className={theater ? "h-full w-full bg-black" : "h-full w-full rounded-lg bg-black object-contain"} />
+    <div className={`group relative h-full min-h-0 ${theater ? "w-full" : ""}`}>
+      <video ref={videoRef} controls controlsList="nofullscreen" playsInline muted={!audio} onError={() => detail && onError(detail.url)}
+        className={theater ? "h-full w-full bg-black" : "h-full max-h-full w-full rounded-lg bg-black object-contain"} />
       <div className={`pointer-events-none absolute bottom-14 left-2 flex max-w-[80%] items-center gap-2 rounded-md bg-black/60 px-2 py-1 text-xs transition-opacity ${audio ? "ring-1 ring-emerald-500" : "opacity-80"}`}>
         {detail && <Logo src={detail.logo} size={20} />}
         <span className="truncate">{detail?.name ?? "Cargando…"}</span>
