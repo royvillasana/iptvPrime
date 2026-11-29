@@ -2550,6 +2550,37 @@ const PLATFORM_SCRIPT: &str = r#"
     });
     return out;
   }
+  // Crunchyroll: tarjetas <a href="/watch/ID/slug"> con <img> (la URL lleva "blur=30" en la miniatura de carga:
+  // se quita) y el título en el alt de la imagen o, si no, en el slug de la URL.
+  function scrapeCrunchyroll() {
+    const out = [];
+    const pretty = (slug) => slug.split("-").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+    document.querySelectorAll('a[href*="/watch/"]').forEach((a) => {
+      const href = (a.getAttribute("href") || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+      const m = href.match(/^\/watch\/([A-Z0-9]+)\/?([^/]*)/); if (!m) return;
+      const path = "/watch/" + m[1] + (m[2] ? "/" + m[2] : "");
+      if (out.some((o) => o.path === path)) return;
+      const card = a.closest("[class*=card], [class*=Card], li, article") || a.parentElement || a;
+      const img = card.querySelector("img");
+      const titleEl = card.querySelector("h3, h4, [class*=title], [data-t*=title]");
+      let title = clean(a.getAttribute("title") || a.getAttribute("aria-label") || titleEl?.textContent || img?.getAttribute("alt"));
+      if (!title || /^\d+m( left)?$/i.test(title)) title = m[2] ? pretty(m[2]) : "";
+      if (!title) return;
+      const image = (img?.currentSrc || img?.src || "").replace(/%2Cblur=\d+|,blur=\d+/g, "");
+      const pb = card.querySelector("[role=progressbar]");
+      let progress = pb ? parseFloat(pb.getAttribute("aria-valuenow") || "0") || 0 : 0;
+      if (!progress) { const bar = card.querySelector('[class*="progress"]'); progress = pct(bar?.firstElementChild) || pct(bar); }
+      out.push({ title, path, image, progress });
+    });
+    // solo la fila "Seguir viendo" si existe: los enlaces bajo su encabezado; si no se localiza, todo lo visto
+    const heads = Array.from(document.querySelectorAll("h2, h3, h4, [role=heading]"));
+    const h = heads.find((e) => /seguir viendo|continue watching|continuar viendo/i.test(clean(e.textContent)));
+    if (h) {
+      let box = h; for (let i = 0; i < 6 && box && box.querySelectorAll('a[href*="/watch/"]').length < 2; i++) box = box.parentElement;
+      if (box) { const paths = new Set(Array.from(box.querySelectorAll('a[href*="/watch/"]')).map((a) => (a.getAttribute("href") || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0])); const only = out.filter((o) => paths.has(o.path)); if (only.length) return only; }
+    }
+    return out.length ? out : null;
+  }
   function scrapeGeneric() {
     const heads = Array.from(document.querySelectorAll("h2, h3, h4, [role=heading]"));
     const h = heads.find((e) => /seguir viendo|continue watching|continuar viendo|continuar|sigue viendo/i.test(clean(e.textContent)));
@@ -2574,7 +2605,7 @@ const PLATFORM_SCRIPT: &str = r#"
   let last = "";
   function tick() {
     try {
-      const items = (platform === "netflix" ? scrapeNetflix() : scrapeGeneric());
+      const items = (platform === "netflix" ? scrapeNetflix() : platform === "crunchyroll" ? scrapeCrunchyroll() : scrapeGeneric());
       console.log("[guia-iptv]", platform, "rows:", document.querySelectorAll("section, [data-list-context]").length, "items:", items ? items.length : "sin fila", "ipc:", !!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke));
       if (!items || !items.length) return;
       const key = JSON.stringify(items.map((i) => i.path + ":" + Math.round(i.progress)));
