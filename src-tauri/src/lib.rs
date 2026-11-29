@@ -2470,12 +2470,16 @@ const PLATFORM_SCRIPT: &str = r#"
 "#;
 
 /// Rectángulo que ocupa el webview de una plataforma: toda la ventana principal menos la cabecera (`top`).
-/// En macOS la posición del webview hijo se interpreta en píxeles físicos (con escala 2 quedaba a mitad de
-/// altura, tapando la cabecera), así que se pasa en físicos; el tamaño va en lógicos, que sí se respeta.
-fn platform_bounds(win: &tauri::Window, top: f64) -> Option<(tauri::PhysicalPosition<i32>, tauri::LogicalSize<f64>)> {
+/// En macOS el webview principal queda desplazado hacia abajo la altura de la barra de título (su `position()`
+/// dentro de la ventana), pero la posición de un webview hijo se mide desde el borde superior de la ventana: se
+/// suma ese desplazamiento. Si no se puede leer, 28 px con barra de título y 0 en pantalla completa.
+fn platform_bounds(app: &AppHandle, win: &tauri::Window, top: f64) -> Option<(tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>)> {
     let scale = win.scale_factor().ok()?;
-    let size = win.inner_size().ok()?.to_logical::<f64>(scale);
-    Some((tauri::PhysicalPosition::new(0, (top * scale).round() as i32), tauri::LogicalSize::new(size.width, (size.height - top).max(100.0))))
+    let inner = win.inner_size().ok()?.to_logical::<f64>(scale);
+    let main_y = app.get_webview("main").and_then(|w| w.position().ok()).map(|p| p.to_logical::<f64>(scale).y);
+    let titlebar = match main_y { Some(y) if y > 0.0 => y, _ => if win.is_fullscreen().unwrap_or(false) { 0.0 } else { 28.0 } };
+    if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[platform] inner={inner:?} main_webview_y={main_y:?} titlebar={titlebar} top={top}"); }
+    Some((tauri::LogicalPosition::new(0.0, top + titlebar), tauri::LogicalSize::new(inner.width, (inner.height - titlebar - top).max(100.0))))
 }
 
 /// Recoloca el webview de plataforma visible (al cambiar el tamaño de la ventana o la cabecera).
@@ -2484,7 +2488,7 @@ fn platform_relayout(app: &AppHandle) {
     let shown = state.platform_shown.lock().unwrap().clone();
     let Some((label, top)) = shown else { return };
     let (Some(win), Some(wv)) = (app.get_window("main"), app.get_webview(&label)) else { return };
-    if let Some((pos, size)) = platform_bounds(&win, top) { let _ = wv.set_position(pos); let _ = wv.set_size(size); }
+    if let Some((pos, size)) = platform_bounds(app, &win, top) { let _ = wv.set_position(pos); let _ = wv.set_size(size); }
 }
 
 /// Muestra una plataforma de streaming (Netflix, Disney+…) DENTRO de la ventana principal, debajo de la
@@ -2500,13 +2504,14 @@ async fn open_platform(app: AppHandle, name: String, path: Option<String>, top: 
     let path = path.filter(|p| p.starts_with('/') && !p.starts_with("//"));
     // las demás plataformas se ocultan (solo una visible)
     for (other, _, _) in PLATFORMS { if *other != label { if let Some(w) = app.get_webview(other) { let _ = w.hide(); } } }
-    let (pos, size) = platform_bounds(&win, top).ok_or("No se pudo medir la ventana")?;
+    let (pos, size) = platform_bounds(&app, &win, top).ok_or("No se pudo medir la ventana")?;
     if let Some(wv) = app.get_webview(label) {
         if let Some(p) = path { wv.navigate(format!("{base}{p}").parse().map_err(|_| "URL inválida")?).map_err(|e| e.to_string())?; }
         wv.set_position(pos).map_err(|e| e.to_string())?;
         wv.set_size(size).map_err(|e| e.to_string())?;
         wv.show().map_err(|e| e.to_string())?;
         let _ = wv.set_focus();
+        if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[platform] reposicionado top={top} pedido pos={pos:?} size={size:?} -> bounds={:?} scale={:?} inner={:?}", wv.bounds(), win.scale_factor(), win.inner_size()); }
     } else {
         let url: tauri::Url = format!("{base}{}", path.unwrap_or_else(|| platform_home(label).to_string())).parse().map_err(|_| "URL inválida")?;
         let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
@@ -2514,6 +2519,7 @@ async fn open_platform(app: AppHandle, name: String, path: Option<String>, top: 
             .user_agent(ua)
             .initialization_script(PLATFORM_SCRIPT);
         let wv = win.add_child(builder, pos, size).map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
+        if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[platform] creado top={top} pedido pos={pos:?} size={size:?} -> bounds={:?} scale={:?} inner={:?}", wv.bounds(), win.scale_factor(), win.inner_size()); }
         // diagnóstico: con GUIA_DEBUG=1 en el entorno se abre el inspector web de la plataforma
         if std::env::var("GUIA_DEBUG").is_ok() { wv.open_devtools(); }
     }
