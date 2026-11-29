@@ -2834,7 +2834,7 @@ fn fetch_logo(url: &str, ua: &str, base: &Path) -> Option<PathBuf> {
     let public = ["imgur.com", "wikimedia.org", "postimg.cc", "ibb.co", "fubo.tv", "cloudfront.net", "githubusercontent.com"].iter().any(|h| url.contains(h));
     let client = reqwest::blocking::Client::builder().user_agent(if public || ua.is_empty() { PLUTO_UA } else { ua }).timeout(Duration::from_secs(10)).build().ok()?;
     let bytes = client.get(url).send().ok()?.bytes().ok()?;
-    let ext = match sniff_image_type(&bytes) { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", _ => return None };
+    let ext = match sniff_image_type(&bytes) { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", _ => return None };
     let out = base.with_extension(ext);
     std::fs::write(&out, &bytes).ok()?;
     Some(out)
@@ -2863,10 +2863,13 @@ fn check_reminders(app: &AppHandle) {
         let _ = app.emit("reminder-due", serde_json::json!({ "reminder": x, "body": format!("{} · {body}", x.channel_name) }));
         // el aviso del sistema lleva una captura de la emisión (o el logo del canal): se prepara aparte para no bloquear
         let (app2, ua, dir) = (app.clone(), state.config.lock().unwrap().user_agent.clone(), state.hls_dir.clone());
+        // respaldo final: el logo de la cadena del canal (DAZN, Movistar+…) por si el del canal no existe
+        let net_logo = { let st = state.store.lock().unwrap(); st.channels.iter().find(|c| c.url == x.channel_url).and_then(|c| network_logo(&c.network)).map(|s| s.to_string()).unwrap_or_default() };
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&dir);
             let base = dir.join(format!("aviso-{}.jpg", now_ms()));
-            let image = grab_frame(&x.channel_url, &ua, &base).or_else(|| fetch_logo(&x.logo, &ua, &base));
+            // dos intentos de captura (el proveedor a veces responde 503 un momento), luego el logo
+            let image = grab_frame(&x.channel_url, &ua, &base).or_else(|| { std::thread::sleep(Duration::from_secs(2)); grab_frame(&x.channel_url, &ua, &base) }).or_else(|| fetch_logo(&x.logo, &ua, &base)).or_else(|| fetch_logo(&net_logo, &ua, &base));
             let r = notify(&app2, &x.title, &x.channel_name, &body, image.as_deref());
             if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[aviso] {} -> {:?} imagen={:?}", x.title, r, image); }
         });
