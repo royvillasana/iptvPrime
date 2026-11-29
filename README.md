@@ -34,6 +34,11 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   ventanas por `capabilities/platforms.json`); la portada la muestra como "Seguir viendo en Netflix / Disney+" y cada
   tarjeta reanuda en la plataforma (`platforms.json` junto a la configuración). Si Netflix cambia su HTML, la fila deja
   de salir hasta ajustar los selectores del script.
+- **Logos de todos los canales**: los canales que la lista trae sin `tvg-logo` (unos 5.800 de 39.700) reciben el logo
+  de la base pública [iptv-org](https://github.com/iptv-org/database) por nombre normalizado (sin "|ES|", HD/FHD,
+  paréntesis…; primero con país, luego sin él, luego sin el número final: "DAZN LaLiga 3" → "DAZN LaLiga") y, si no
+  hay coincidencia, el logo de su cadena. La base se descarga una vez por semana a `logo_db.json` junto a la
+  configuración. Las cadenas deportivas de la barra lateral usan un logo de marca fijo (`NETWORK_LOGOS`).
 - Lee tu lista M3U y tu guía EPG (XMLTV, `.xml` o `.xml.gz`) directamente del proveedor.
 - Búsqueda sin tildes ni mayúsculas: "futbol" encuentra "Fútbol".
 - Pestaña **Parrilla**: canales a la izquierda y programas por horas a la derecha, con línea roja de "ahora",

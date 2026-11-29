@@ -501,6 +501,124 @@ const NETWORKS: &[(&str, &[&str])] = &[
     ("Bally Sports", &["bally"]), ("MSG", &["msg "]), ("Paramount+", &["paramount"]), ("Premier Sports", &["premier sports"]),
 ];
 
+/// Logo de marca de cada cadena deportiva (barra lateral y respaldo para canales sin logo). URLs de la base
+/// pública iptv-org (https://github.com/iptv-org/database).
+const NETWORK_LOGOS: &[(&str, &str)] = &[
+    ("ESPN", "https://imgx.fubo.tv/station_logos/espn-hd_c.png"),
+    ("DirecTV Sports", "https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/DirecTV_Sports_Latin_America_%282018%29.png/960px-DirecTV_Sports_Latin_America_%282018%29.png"),
+    ("TNT Sports", "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/TNT_Sports_2021_logo.svg/960px-TNT_Sports_2021_logo.svg.png"),
+    ("DAZN", "https://i.imgur.com/2Z2EmZF.png"),
+    ("Movistar+", "https://i.imgur.com/yGQGDoi.png"),
+    ("Fox Sports", "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/FOX_Sports_logo.svg/960px-FOX_Sports_logo.svg.png"),
+    ("beIN Sports", "https://i.imgur.com/RLrMBlm.png"),
+    ("Sky Sports", "https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/512/512/skychb1301.png"),
+    ("TUDN", "https://i.imgur.com/oT5CAvd.png"),
+    ("TyC Sports", "https://upload.wikimedia.org/wikipedia/commons/thumb/5/54/TyC_Sports_logo.svg/960px-TyC_Sports_logo.svg.png"),
+    ("Win Sports", "https://i.imgur.com/DuSSrHV.png"),
+    ("Eurosport", "https://i.imgur.com/olQJgm7.png"),
+    ("LaLiga TV", "https://i.imgur.com/ilay5Jr.png"),
+    ("NBA TV", "https://upload.wikimedia.org/wikipedia/en/thumb/d/d2/NBA_TV.svg/960px-NBA_TV.svg.png"),
+    ("MLB Network", "https://i.imgur.com/sA5V39D.png"),
+    ("NFL Network", "https://upload.wikimedia.org/wikipedia/en/thumb/8/8f/NFL_Network_logo.svg/960px-NFL_Network_logo.svg.png"),
+    ("Canal+", "https://i.imgur.com/5HcyMnW.png"),
+    ("Claro Sports", "https://i.imgur.com/n0kd17r.png"),
+    ("Teledeporte", "https://i.ibb.co/0jxLdjnY/TDP.png"),
+    ("ESPN Deportes", "https://imgx.fubo.tv/station_logos/espn-hd-deportes_c.png"),
+    ("Fox Deportes", "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3b/FOX_Deportes_logo.png/960px-FOX_Deportes_logo.png"),
+    ("Bally Sports", "https://i.imgur.com/SmZoEph.png"),
+    ("MSG", "https://i.imgur.com/SEQFh0P.png"),
+    ("Paramount+", "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Paramount_Network.svg/960px-Paramount_Network.svg.png"),
+    ("Premier Sports", "https://i.imgur.com/BURPHzI.png"),
+];
+
+fn network_logo(name: &str) -> Option<&'static str> {
+    NETWORK_LOGOS.iter().find(|(n, _)| *n == name).map(|(_, u)| *u)
+}
+
+/// Nombre de canal normalizado para buscar su logo: sin prefijo de país ("|ES|", "ES:", "ES -"), sin
+/// etiquetas de calidad ni apellidos del proveedor, en minúsculas y sin tildes. "|ES| DAZN LALIGA 3 FHD (HEVC)" → "dazn laliga 3".
+fn logo_key(name: &str) -> String {
+    const DROP: [&str; 20] = ["hd", "fhd", "uhd", "4k", "sd", "hevc", "h265", "h.265", "raw", "vip", "fullhd", "backup", "orange", "1080p", "720p", "low", "hq", "plus", "tv", "channel"];
+    let mut n = name.trim().to_string();
+    // "|ES| …", "ES: …", "ES - …", "ES | …"
+    if let Some(r) = n.strip_prefix('|') { if let Some(i) = r.find('|') { n = r[i + 1..].to_string(); } }
+    for sep in [": ", " - ", " | "] {
+        if let Some(i) = n.find(sep) { if i <= 4 && n[..i].chars().all(|c| c.is_ascii_alphabetic()) { n = n[i + sep.len()..].to_string(); } }
+    }
+    // paréntesis y corchetes fuera
+    let mut out = String::new(); let mut depth = 0;
+    for c in n.chars() { match c { '(' | '[' => depth += 1, ')' | ']' => depth -= 1, _ if depth <= 0 => out.push(c), _ => {} } }
+    let f = fold(&out).replace("m+ ", "movistar ").replace("liga de campeones", "liga campeones");
+    f.split(|c: char| !c.is_alphanumeric() && c != '+').filter(|t| !t.is_empty() && !DROP.contains(t)).collect::<Vec<_>>().join(" ")
+}
+
+/// Código de país ISO de un canal según su país clasificado ("España" → "ES").
+fn country_code(country: &str) -> Option<&'static str> {
+    COUNTRIES.iter().find(|(code, n)| *n == country && code.len() == 2).map(|(c, _)| *c)
+}
+
+/// Base de logos (iptv-org): nombre normalizado → URL, con y sin país ("es|dazn laliga" y "dazn laliga").
+/// Se descarga una vez por semana a `logo_db.json` junto a la configuración.
+async fn load_logo_db(app: &AppHandle) -> HashMap<String, String> {
+    let state = app.state::<AppState>();
+    let path = state.config_path.parent().map(|d| d.join("logo_db.json")).unwrap_or_else(|| PathBuf::from("logo_db.json"));
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d < Duration::from_secs(7 * 24 * 3600)).unwrap_or(false);
+    if fresh {
+        if let Some(m) = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()) { return m; }
+    }
+    let chs = http_json("https://iptv-org.github.io/api/channels.json", PLUTO_UA, 120).await;
+    let logos = http_json("https://iptv-org.github.io/api/logos.json", PLUTO_UA, 120).await;
+    let (Ok(chs), Ok(logos)) = (chs, logos) else {
+        return std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    };
+    // logo por id de canal: el primero sin "feed" y que no sea SVG; si no, cualquiera que no sea SVG
+    let mut by_id: HashMap<String, (bool, String)> = HashMap::new();
+    for l in logos.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let id = json_str(&l["channel"]); let url = json_str(&l["url"]);
+        if id.is_empty() || url.is_empty() || json_str(&l["format"]).eq_ignore_ascii_case("svg") { continue; }
+        let generic = l["feed"].is_null();
+        match by_id.get(&id) { Some((g, _)) if *g || !generic => {}, _ => { by_id.insert(id, (generic, url)); } }
+    }
+    let mut map: HashMap<String, String> = HashMap::new();
+    for c in chs.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let Some((_, url)) = by_id.get(&json_str(&c["id"])) else { continue };
+        let cc = json_str(&c["country"]).to_lowercase();
+        let mut names = vec![json_str(&c["name"])];
+        for a in c["alt_names"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) { names.push(json_str(a)); }
+        for n in names {
+            let k = logo_key(&n); if k.is_empty() { continue; }
+            map.entry(format!("{cc}|{k}")).or_insert_with(|| url.clone());
+            map.entry(k).or_insert_with(|| url.clone());
+        }
+    }
+    if !map.is_empty() { let _ = std::fs::write(&path, serde_json::to_string(&map).unwrap_or_default()); }
+    map
+}
+
+/// Rellena el logo de los canales que vienen sin él: por nombre (con país y sin él), sin el número final
+/// ("DAZN LaLiga 3" → "DAZN LaLiga") y, como último recurso, el logo de su cadena.
+fn fill_logos(channels: &mut [Channel], db: &HashMap<String, String>) -> usize {
+    let mut filled = 0;
+    for ch in channels.iter_mut() {
+        if !ch.logo.is_empty() || ch.kind != "live" { continue; }
+        let key = logo_key(&ch.name);
+        if key.is_empty() { continue; }
+        let cc = country_code(&ch.country).map(|c| c.to_lowercase());
+        let no_num = key.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
+        let mut cands: Vec<String> = Vec::new();
+        if let Some(cc) = &cc { cands.push(format!("{cc}|{key}")); }
+        cands.push(key.clone());
+        if no_num != key && !no_num.is_empty() {
+            if let Some(cc) = &cc { cands.push(format!("{cc}|{no_num}")); }
+            cands.push(no_num);
+        }
+        let hit = cands.iter().find_map(|k| db.get(k)).cloned().or_else(|| network_logo(&ch.network).map(|s| s.to_string()));
+        if let Some(u) = hit { ch.logo = u; filled += 1; }
+    }
+    filled
+}
+
 fn classify(ch: &mut Channel) {
     let g = ch.group.trim();
     let name_f = fold(&ch.name);
@@ -778,11 +896,14 @@ async fn do_reload(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
     }
     .await;
+    let logo_db = if result.is_ok() { load_logo_db(&app).await } else { HashMap::new() };
 
     {
         let mut store = state.store.lock().unwrap();
         match result {
             Ok((mut channels, epg)) => {
+                let n = fill_logos(&mut channels, &logo_db);
+                if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[logos] base {} nombres, {} canales completados", logo_db.len(), n); }
                 if let Some(epg) = epg {
                     store.programmes = epg.programmes;
                     store.linked = link_epg(&mut channels, &epg.names, &store.programmes);
@@ -1673,7 +1794,7 @@ fn get_facets_filtered(state: State<'_, AppState>, filter: Filter) -> Facets {
     let mut networks = count_by(live.iter().filter(|c| fn_.pass(c, fv)).map(|c| c.network.as_str()), false);
     let mut groups = count_by(live.iter().filter(|c| fg.pass(c, fv)).map(|c| c.group.as_str()), true);
     // icono: logo del primer canal con logo de esa cadena / grupo
-    for g in networks.iter_mut() { g.icon = live.iter().find(|c| c.network == g.name && !c.logo.is_empty()).map(|c| c.logo.clone()).unwrap_or_default(); }
+    for g in networks.iter_mut() { g.icon = network_logo(&g.name).map(|s| s.to_string()).unwrap_or_else(|| live.iter().find(|c| c.network == g.name && !c.logo.is_empty()).map(|c| c.logo.clone()).unwrap_or_default()); }
     for g in groups.iter_mut() { g.icon = live.iter().find(|c| c.group == g.name && !c.logo.is_empty()).map(|c| c.logo.clone()).unwrap_or_default(); }
     let lists = state.favs.lock().unwrap().iter().map(|l| ListCount { id: l.id.clone(), name: l.name.clone(), count: l.items.len() }).collect();
     Facets {
