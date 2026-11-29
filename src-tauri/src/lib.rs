@@ -2550,35 +2550,28 @@ const PLATFORM_SCRIPT: &str = r#"
     });
     return out;
   }
-  // Crunchyroll: tarjetas <a href="/watch/ID/slug"> con <img> (la URL lleva "blur=30" en la miniatura de carga:
-  // se quita) y el título en el alt de la imagen o, si no, en el slug de la URL.
+  // Crunchyroll: fila [data-t="history"] con tarjetas [data-t^="episode-card"]: [data-t="series-title"],
+  // [data-t="episode-title"], <img data-t="card-image"> (la primera lleva "blur=30": se quita) y
+  // [data-t="progress-bar"] > .progress-bar__progress con width en %.
   function scrapeCrunchyroll() {
+    const box = document.querySelector('[data-t="history"]');
+    if (!box) return null;
     const out = [];
-    const pretty = (slug) => slug.split("-").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
-    document.querySelectorAll('a[href*="/watch/"]').forEach((a) => {
-      const href = (a.getAttribute("href") || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0];
-      const m = href.match(/^\/watch\/([A-Z0-9]+)\/?([^/]*)/); if (!m) return;
-      const path = "/watch/" + m[1] + (m[2] ? "/" + m[2] : "");
-      if (out.some((o) => o.path === path)) return;
-      const card = a.closest("[class*=card], [class*=Card], li, article") || a.parentElement || a;
-      const img = card.querySelector("img");
-      const titleEl = card.querySelector("h3, h4, [class*=title], [data-t*=title]");
-      let title = clean(a.getAttribute("title") || a.getAttribute("aria-label") || titleEl?.textContent || img?.getAttribute("alt"));
-      if (!title || /^\d+m( left)?$/i.test(title)) title = m[2] ? pretty(m[2]) : "";
+    box.querySelectorAll('[data-t^="episode-card"]').forEach((c) => {
+      const a = c.querySelector('a[href*="/watch/"]'); if (!a) return;
+      const path = (a.getAttribute("href") || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+      if (!path.startsWith("/watch/") || out.some((o) => o.path === path)) return;
+      const series = clean(c.querySelector('[data-t="series-title"]')?.textContent);
+      const ep = clean(c.querySelector('[data-t="episode-title"]')?.textContent);
+      const title = [series, ep].filter(Boolean).join(" · ") || clean(a.getAttribute("aria-label"));
       if (!title) return;
+      const imgs = c.querySelectorAll("img"); const img = imgs[imgs.length - 1];
       const image = (img?.currentSrc || img?.src || "").replace(/%2Cblur=\d+|,blur=\d+/g, "");
-      const pb = card.querySelector("[role=progressbar]");
-      let progress = pb ? parseFloat(pb.getAttribute("aria-valuenow") || "0") || 0 : 0;
-      if (!progress) { const bar = card.querySelector('[class*="progress"]'); progress = pct(bar?.firstElementChild) || pct(bar); }
+      const bar = c.querySelector('[data-t="progress-bar"] [class*="progress-bar__progress"], [class*="progress-bar__progress"]');
+      let progress = pct(bar);
+      if (!progress && bar && bar.parentElement && bar.parentElement.offsetWidth) progress = Math.round((bar.offsetWidth / bar.parentElement.offsetWidth) * 100);
       out.push({ title, path, image, progress });
     });
-    // solo la fila "Seguir viendo" si existe: los enlaces bajo su encabezado; si no se localiza, todo lo visto
-    const heads = Array.from(document.querySelectorAll("h2, h3, h4, [role=heading]"));
-    const h = heads.find((e) => /seguir viendo|continue watching|continuar viendo/i.test(clean(e.textContent)));
-    if (h) {
-      let box = h; for (let i = 0; i < 6 && box && box.querySelectorAll('a[href*="/watch/"]').length < 2; i++) box = box.parentElement;
-      if (box) { const paths = new Set(Array.from(box.querySelectorAll('a[href*="/watch/"]')).map((a) => (a.getAttribute("href") || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0])); const only = out.filter((o) => paths.has(o.path)); if (only.length) return only; }
-    }
     return out.length ? out : null;
   }
   function scrapeGeneric() {
@@ -2618,11 +2611,20 @@ const PLATFORM_SCRIPT: &str = r#"
   // se baja un instante hasta ella y se vuelve arriba
   let nudged = false;
   function nudge() {
-    if (nudged || platform !== "netflix" || window.scrollY > 0) return;
-    const row = Array.from(document.querySelectorAll("section")).find((r) => /continuar viendo|continue watching|seguir viendo/i.test(clean(r.querySelector("h2, h3")?.textContent)));
-    if (!row || row.querySelector("a[href]")) return;
+    if (nudged || window.scrollY > 0) return;
+    let row = null;
+    if (platform === "crunchyroll") {
+      // el contenedor [data-t="history"] solo existe cuando su encabezado entra en pantalla: se baja hasta el encabezado
+      const hist = document.querySelector('[data-t="history"]');
+      if (hist && hist.querySelector('a[href*="/watch/"]')) return;
+      row = hist || Array.from(document.querySelectorAll("h2, h3")).find((e) => /continue watching|seguir viendo|continuar viendo/i.test(clean(e.textContent)));
+    } else if (platform === "netflix") {
+      row = Array.from(document.querySelectorAll("section")).find((r) => /continuar viendo|continue watching|seguir viendo/i.test(clean(r.querySelector("h2, h3")?.textContent)));
+      if (row && row.querySelector('a[href*="/watch/"]')) return;
+    }
+    if (!row) return;
     nudged = true; row.scrollIntoView({ block: "center" });
-    setTimeout(() => { tick(); window.scrollTo(0, 0); }, 1500);
+    setTimeout(() => { tick(); window.scrollTo(0, 0); }, 2500);
   }
   let n = 0; const iv = setInterval(() => { tick(); if (n > 2) nudge(); if (++n > 20) clearInterval(iv); }, 2000);
   let href = location.href;
