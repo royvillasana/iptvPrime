@@ -406,7 +406,7 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
             <div className="mt-2"><FavButton size="sm" className="w-full" item={{ kind, id: ver?.id ?? item.id, name: item.name, icon: poster, ext: ver?.ext ?? item.ext }} /></div>
             {/* abre el título en la ventana de la plataforma (búsqueda por nombre; con sesión iniciada reproduce allí) */}
             <div className="mt-2 grid grid-cols-2 gap-1">
-              {(["netflix", "disney"] as const).map((p) => (
+              {(["netflix", "disney", "crunchyroll"] as const).map((p) => (
                 <Button key={p} size="sm" variant="outline" title={`Buscar «${item.name}» en ${PLATFORM_NAMES[p]} (ventana de la app)`}
                   onClick={() => { api.showPlatform(p, platformSearch(p, item.name)); onClose(); }}><img src={PLATFORM_ICONS[p]} alt="" className="size-4 rounded-[3px]" /> {PLATFORM_NAMES[p]}</Button>
               ))}

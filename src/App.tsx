@@ -16,8 +16,8 @@ import { Home } from "@/components/Home";
 import { api, fmtTime, setImgPort, EMPTY_FILTER, PLATFORM_ICONS, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
 import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
 
-type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series" | "netflix" | "disney";
-const PLATFORM_MODES: Mode[] = ["netflix", "disney"];
+type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series" | "netflix" | "disney" | "crunchyroll";
+const PLATFORM_MODES: Mode[] = ["netflix", "disney", "crunchyroll"];
 const LIVE_MODES: Mode[] = ["grid", "now", "later", "channel"];
 
 export default function App() {
@@ -150,6 +150,7 @@ export default function App() {
               <TabsTrigger value="series">Series</TabsTrigger>
               <TabsTrigger value="netflix" className="ml-1 gap-1.5 px-3"><img src={PLATFORM_ICONS.netflix} alt="" className="size-4 rounded-[3px]" />Netflix</TabsTrigger>
               <TabsTrigger value="disney" className="gap-1.5 px-3"><img src={PLATFORM_ICONS.disney} alt="" className="size-4 rounded-[3px]" />Disney+</TabsTrigger>
+              <TabsTrigger value="crunchyroll" className="gap-1.5 px-3"><img src={PLATFORM_ICONS.crunchyroll} alt="" className="size-4 rounded-[3px]" />Crunchyroll</TabsTrigger>
             </TabsList>
           </Tabs>
           {isLive && (
@@ -188,7 +189,7 @@ export default function App() {
 
       {isPlatform && (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-          {platErr ? <span className="text-red-400">{platErr}</span> : <><Loader2 className="size-5 animate-spin" /> Cargando {mode === "netflix" ? "Netflix" : "Disney+"}… (inicia sesión la primera vez)</>}
+          {platErr ? <span className="text-red-400">{platErr}</span> : <><Loader2 className="size-5 animate-spin" /> Cargando {mode === "netflix" ? "Netflix" : mode === "disney" ? "Disney+" : "Crunchyroll"}… (inicia sesión la primera vez)</>}
         </div>
       )}
       {!isPlatform && <div className="flex flex-wrap gap-4 px-4 py-1.5 text-xs text-muted-foreground">

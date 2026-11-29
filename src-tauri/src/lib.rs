@@ -2503,6 +2503,7 @@ pub struct PlatItem {
 const PLATFORMS: &[(&str, &str, &str)] = &[
     ("netflix", "https://www.netflix.com", "Netflix"),
     ("disney", "https://www.disneyplus.com", "Disney+"),
+    ("crunchyroll", "https://www.crunchyroll.com", "Crunchyroll"),
     ("prime", "https://www.primevideo.com", "Prime Video"),
     ("max", "https://play.max.com", "Max"),
 ];
@@ -2518,7 +2519,7 @@ const PLATFORM_SCRIPT: &str = r#"
 (function () {
   if (window.__guiaIptv) return; window.__guiaIptv = true;
   const host = location.hostname;
-  const platform = /netflix/.test(host) ? "netflix" : /disneyplus/.test(host) ? "disney" : /primevideo|amazon/.test(host) ? "prime" : /max\.com/.test(host) ? "max" : "";
+  const platform = /netflix/.test(host) ? "netflix" : /disneyplus/.test(host) ? "disney" : /crunchyroll/.test(host) ? "crunchyroll" : /primevideo|amazon/.test(host) ? "prime" : /max\.com/.test(host) ? "max" : "";
   if (!platform) return;
   const pct = (el) => { const m = (el && el.getAttribute("style") || "").match(/width:\s*([\d.]+)%/); return m ? parseFloat(m[1]) : 0; };
   const clean = (t) => (t || "").replace(/\s+/g, " ").trim();

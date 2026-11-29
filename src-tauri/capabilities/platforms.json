@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "platforms",
-  "description": "Webviews de Netflix, Disney+, Prime Video y Max dentro de la ventana principal: solo pueden mandar su fila Seguir viendo a la app",
+  "description": "Webviews de Netflix, Disney+, Crunchyroll, Prime Video y Max dentro de la ventana principal: solo pueden mandar su fila Seguir viendo a la app",
   "remote": {
     "urls": [
       "https://*.netflix.com/*",
       "https://*.disneyplus.com/*",
+      "https://*.crunchyroll.com/*",
       "https://*.primevideo.com/*",
       "https://*.amazon.com/*",
       "https://*.max.com/*"
@@ -17,6 +18,7 @@
   "webviews": [
     "netflix",
     "disney",
+    "crunchyroll",
     "prime",
     "max"
   ]
