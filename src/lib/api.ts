@@ -1,3 +1,5 @@
+import netflixIcon from "@/assets/netflix.png";
+import disneyIcon from "@/assets/disney.png";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Config {
@@ -38,6 +40,8 @@ export interface RelatedItem { name: string; poster: string; year: string; ratin
 /// Título a medias en Netflix / Disney+ (leído de su web en la ventana de la app)
 export interface PlatItem { title: string; path: string; image: string; progress: number }
 export const PLATFORM_NAMES: Record<string, string> = { netflix: "Netflix", disney: "Disney+", prime: "Prime Video", max: "Max" };
+/// iconos oficiales (los favicons de cada web), para pestañas, botones y tarjetas
+export const PLATFORM_ICONS: Record<string, string> = { netflix: netflixIcon, disney: disneyIcon };
 /// ruta de búsqueda de un título dentro de cada plataforma
 export const platformSearch = (name: string, title: string) => {
   const q = encodeURIComponent(title.replace(/\s*\(\d{4}\)\s*$/, "").trim());

@@ -13,8 +13,8 @@ import { GridView } from "@/components/GridView";
 import { FacetSidebar } from "@/components/FacetSidebar";
 import { VodView } from "@/components/VodView";
 import { Home } from "@/components/Home";
-import { api, fmtTime, setImgPort, EMPTY_FILTER, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
-import { Clapperboard, Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
+import { api, fmtTime, setImgPort, EMPTY_FILTER, PLATFORM_ICONS, type ChannelView, type Config, type Filter, type GroupCount, type LaterItem, type PlayItem, type Status, type VodKind } from "@/lib/api";
+import { Loader2, PanelLeft, RefreshCw, Search, Settings, Tv } from "lucide-react";
 
 type Mode = "home" | "grid" | "now" | "later" | "channel" | "movie" | "series" | "netflix" | "disney";
 const PLATFORM_MODES: Mode[] = ["netflix", "disney"];
@@ -148,8 +148,8 @@ export default function App() {
               <TabsTrigger value="channel">Canales</TabsTrigger>
               <TabsTrigger value="movie">Películas</TabsTrigger>
               <TabsTrigger value="series">Series</TabsTrigger>
-              <TabsTrigger value="netflix"><Clapperboard className="size-3.5" /> Netflix</TabsTrigger>
-              <TabsTrigger value="disney"><Clapperboard className="size-3.5" /> Disney+</TabsTrigger>
+              <TabsTrigger value="netflix" className="ml-1 gap-1.5 px-3"><img src={PLATFORM_ICONS.netflix} alt="" className="size-4 rounded-[3px]" />Netflix</TabsTrigger>
+              <TabsTrigger value="disney" className="gap-1.5 px-3"><img src={PLATFORM_ICONS.disney} alt="" className="size-4 rounded-[3px]" />Disney+</TabsTrigger>
             </TabsList>
           </Tabs>
           {isLive && (

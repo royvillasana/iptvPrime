@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Logo } from "./Logo";
 import { Poster, groupVersions, normalize, splitList, str, type Item } from "./VodView";
-import { api, fmtDay, fmtTime, img, progress, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type SportEvent, type VodKind } from "@/lib/api";
+import { api, fmtDay, fmtTime, img, progress, PLATFORM_ICONS, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type SportEvent, type VodKind } from "@/lib/api";
 import { findEvent, type EventInfo } from "@/lib/sports";
 import { history, useHistory } from "@/lib/history";
 import { useFavs } from "@/lib/favs";
@@ -83,7 +83,7 @@ function PlatformCard({ p, it }: { p: string; it: PlatItem }) {
       <div className="relative aspect-video overflow-hidden rounded-lg bg-zinc-900">
         {it.image ? <img src={it.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover transition-transform group-hover:scale-105" /> : <div className="flex h-full items-center justify-center text-muted-foreground"><Film className="size-8" /></div>}
         <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition-opacity group-hover:opacity-100"><span className="flex size-12 items-center justify-center rounded-full bg-white/90 text-black"><Play className="ml-0.5 size-6 fill-current" /></span></div>
-        <span className="absolute left-2 top-2 rounded bg-black/70 px-1.5 text-[10px] font-bold uppercase tracking-wider">{PLATFORM_NAMES[p] ?? p}</span>
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">{PLATFORM_ICONS[p] && <img src={PLATFORM_ICONS[p]} alt="" className="size-3.5 rounded-[2px]" />}{PLATFORM_NAMES[p] ?? p}</span>
         {it.progress > 0 && <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div className="h-full bg-red-600" style={{ width: `${Math.min(100, it.progress)}%` }} /></div>}
       </div>
       <div className="mt-1 truncate text-sm font-medium" title={it.title}>{it.title}</div>

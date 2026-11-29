@@ -20,7 +20,8 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
   nada coincide en este momento, debajo aparecen los programas que coinciden en las próximas 24 h ("Ahora no, pero más
   tarde sí"). Ojo: la guía de algunos canales (DAZN España) solo trae "Programa por determinar", así que un partido puede
   aparecer únicamente en canales de otros países.
-- **Netflix y Disney+ dentro de la app**: pestañas de la cabecera que muestran cada plataforma como webview hijo
+- **Netflix y Disney+ dentro de la app**: pestañas de la cabecera (con el icono oficial de cada servicio, el favicon
+  de su web, en `src/assets`) que muestran cada plataforma como webview hijo
   dentro de la ventana principal, debajo de la cabecera de la app (`open_platform`, función `unstable` de Tauri:
   `Window::add_child`), con el User-Agent de Safari para que sirvan su reproductor con FairPlay (comprobado: Netflix
   reproduce). La sesión y las cookies persisten entre arranques: inicias sesión una vez. No es un iframe (las

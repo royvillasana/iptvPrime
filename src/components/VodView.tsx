@@ -3,8 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api, PLATFORM_NAMES, platformSearch, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
-import { Film, Languages, Loader2, Play, Search, Star, X, Clapperboard } from "lucide-react";
+import { api, PLATFORM_ICONS, PLATFORM_NAMES, platformSearch, img, type PlayItem, type VodInfo, type VodKind } from "@/lib/api";
+import { Film, Languages, Loader2, Play, Search, Star, X } from "lucide-react";
 import { genreIcon, AllIcon } from "@/lib/icons";
 import { useFavs } from "@/lib/favs";
 import { FavButton } from "./Favorites";
@@ -408,7 +408,7 @@ function Detail({ kind, item, all, onClose, onOpen, onPlay, onActor, onGenre, tm
             <div className="mt-2 grid grid-cols-2 gap-1">
               {(["netflix", "disney"] as const).map((p) => (
                 <Button key={p} size="sm" variant="outline" title={`Buscar «${item.name}» en ${PLATFORM_NAMES[p]} (ventana de la app)`}
-                  onClick={() => { api.showPlatform(p, platformSearch(p, item.name)); onClose(); }}><Clapperboard /> {PLATFORM_NAMES[p]}</Button>
+                  onClick={() => { api.showPlatform(p, platformSearch(p, item.name)); onClose(); }}><img src={PLATFORM_ICONS[p]} alt="" className="size-4 rounded-[3px]" /> {PLATFORM_NAMES[p]}</Button>
               ))}
             </div>
           </div>
