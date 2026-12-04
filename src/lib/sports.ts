@@ -217,3 +217,24 @@ export async function loadMatch(sport: string, league: string, leagueName: strin
     live: s(st.state) === "in", home, away, events, standings, standingsTitle: s(obj(r.standings).header), box,
   };
 }
+
+
+// ---------- imágenes de fondo (TheSportsDB) ----------
+const SDB_SPORT: Record<string, string> = { soccer: "Soccer", basketball: "Basketball", cricket: "Cricket", racing: "Motorsport", football: "American Football", rugby: "Rugby", baseball: "Baseball", hockey: "Ice Hockey", tennis: "Tennis", golf: "Golf", mma: "Fighting" };
+const fanartCache = new Map<string, Promise<string>>();
+
+/// Imagen grande del equipo (fanart, estadio o banner) para usar de fondo; "" si no hay.
+export function teamFanart(name: string, sport?: string): Promise<string> {
+  const k = `${name}|${sport ?? ""}`;
+  let p = fanartCache.get(k);
+  if (!p) {
+    p = api.sportsdbTeam(name).then((r) => {
+      const teams = (r.teams as Record<string, string>[] | null) ?? [];
+      const want = sport ? SDB_SPORT[sport] : undefined;
+      const t = (want && teams.find((x) => x.strSport === want)) || teams[0];
+      return t ? (t.strFanart1 || t.strStadiumThumb || t.strBanner || "") : "";
+    }).catch(() => "");
+    fanartCache.set(k, p);
+  }
+  return p;
+}

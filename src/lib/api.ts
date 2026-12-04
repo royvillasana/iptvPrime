@@ -96,6 +96,10 @@ export const api = {
   showPlatform: (name: string, path?: string) => { window.dispatchEvent(new CustomEvent("open-platform", { detail: { name, path } })); },
   /// "Seguir viendo" leído de las ventanas de las plataformas, por plataforma
   platformsList: () => invoke<Record<string, PlatItem[]>>("platforms_list"),
+  /// fotograma actual de un canal en directo (URL local, caché 3 min) para fondos
+  channelFrame: (key: number) => invoke<string>("channel_frame", { key }),
+  /// ficha de equipo en TheSportsDB (imágenes de fondo)
+  sportsdbTeam: (name: string) => invoke<Record<string, unknown>>("sportsdb_team", { name }),
   remindersList: () => invoke<Reminder[]>("reminders_list"),
   remindersSet: (item: Reminder) => invoke<Reminder[]>("reminders_set", { item }),
   remindersRemove: (id: string) => invoke<Reminder[]>("reminders_remove", { id }),

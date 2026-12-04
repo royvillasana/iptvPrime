@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sportsdb-team"
+description = "Enables the sportsdb_team command without any pre-configured scope."
+commands.allow = ["sportsdb_team"]
+
+[[permission]]
+identifier = "deny-sportsdb-team"
+description = "Denies the sportsdb_team command without any pre-configured scope."
+commands.deny = ["sportsdb_team"]

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Logo } from "./Logo";
 import { Poster, groupVersions, normalize, splitList, str, type Item } from "./VodView";
 import { api, fmtDay, fmtTime, img, progress, PLATFORM_ICONS, PLATFORM_NAMES, type ChannelView, type FavItem, type HistItem, type PlatItem, type PlayItem, type Reminder, type SportEvent, type VodKind } from "@/lib/api";
-import { findEvent, type EventInfo } from "@/lib/sports";
+import { findEvent, teamFanart, type EventInfo } from "@/lib/sports";
 import { history, useHistory } from "@/lib/history";
 import { reminders, useReminders } from "@/lib/reminders";
 import { liveCallout, calloutClass } from "@/lib/callouts";
@@ -18,6 +18,8 @@ import { Bell, ChevronLeft, ChevronRight, Film, Play, Radio, Star, Tv, X } from 
 
 // ---------- datos compartidos (se piden una vez por sesión; la portada se monta cada vez que se entra) ----------
 const vodCache: Partial<Record<VodKind, { at: number; items: Item[] }>> = {};
+/// capturas del canal para el fondo del hero (por canal, 3 min)
+const frameCache = new Map<number, { url: string; at: number }>();
 async function loadVod(kind: VodKind): Promise<Item[]> {
   const c = vodCache[kind];
   if (c && Date.now() - c.at < 10 * 60_000) return c.items;
@@ -146,8 +148,12 @@ function MiniPoster({ f, onClick }: { f: FavItem; onClick: () => void }) {
 function SportCard({ s, info, onClick }: { s: SportEvent; info: EventInfo | null | undefined; onClick: () => void }) {
   const teams = info && info.home.name && info.away.name ? info : null;
   const accent = ACCENT[s.channel.sport] ?? "from-sky-900/70";
+  const [fan, setFan] = useState("");
+  useEffect(() => { let a = true; setFan(""); if (teams?.home.name) teamFanart(teams.home.name, info?.sport).then((u) => a && setFan(u)); return () => { a = false; }; }, [teams?.home.name, info?.sport]);
   return (
-    <div onClick={onClick} className={`group w-[300px] shrink-0 cursor-pointer overflow-hidden rounded-lg bg-gradient-to-br ${accent} via-zinc-900 to-zinc-950 p-3 transition-colors hover:brightness-110`}>
+    <div onClick={onClick} className={`group relative w-[300px] shrink-0 cursor-pointer overflow-hidden rounded-lg bg-gradient-to-br ${accent} via-zinc-900 to-zinc-950 p-3 transition-colors hover:brightness-110`}>
+      {fan && <img src={img(fan)} alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30" />}
+      <div className="relative">
       <div className="flex items-center gap-2 text-[10px]">
         {s.live ? <span className="flex items-center gap-1 font-bold tracking-wider text-red-400"><span className="size-1.5 animate-pulse rounded-full bg-red-500" />EN DIRECTO{info?.state === "in" && info.clock ? ` · ${info.clock}` : ""}</span>
           : <span className="text-muted-foreground">{fmtDay(s.programme.start)} · {fmtTime(s.programme.start)}</span>}
@@ -167,6 +173,7 @@ function SportCard({ s, info, onClick }: { s: SportEvent; info: EventInfo | null
         <Logo src={s.channel.logo} size={18} />
         <span className="truncate">{s.channel.name}</span>
         {teams && <span className="ml-auto shrink-0 truncate">{s.programme.title.length > 28 ? "" : s.programme.title}</span>}
+      </div>
       </div>
     </div>
   );
@@ -200,6 +207,29 @@ function Hero({ onLive, compact }: { onLive: (key: number) => void; compact: boo
 
   const slides = useMemo(() => (events ?? []).slice(0, 8), [events]);
   useEffect(() => { if (idx >= slides.length) setIdx(0); }, [slides.length, idx]);
+  // fondo del hero: captura real de la emisión si está en directo; si no (o mientras llega), imagen del equipo local
+  const curSafe = slides[idx] ?? slides[0];
+  const infoSafe = curSafe ? infos[curSafe.programme.title] : undefined;
+  const homeName = infoSafe && infoSafe.home.name && infoSafe.away.name ? infoSafe.home.name : "";
+  const [bg, setBg] = useState("");
+  useEffect(() => {
+    let alive = true;
+    setBg("");
+    if (!curSafe) return;
+    const key = curSafe.channel.key; const isLive = curSafe.live;
+    (async () => {
+      const fan = homeName ? await teamFanart(homeName, infoSafe?.sport) : "";
+      if (alive && fan) setBg(fan);
+      if (isLive) {
+        const c = frameCache.get(key);
+        let url = c && Date.now() - c.at < 180_000 ? c.url : "";
+        if (!url) { url = await api.channelFrame(key).catch(() => ""); if (url) frameCache.set(key, { url, at: Date.now() }); }
+        if (alive && url) setBg(url);
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curSafe?.channel.key, curSafe?.programme.title, curSafe?.live, homeName, infoSafe?.sport]);
   useEffect(() => {
     if (hover || slides.length < 2) return;
     const t = setInterval(() => setIdx((i) => (i + 1) % slides.length), 8000);
@@ -231,11 +261,13 @@ function Hero({ onLive, compact }: { onLive: (key: number) => void; compact: boo
 
   return (
     <section className="relative mx-6 mt-4 h-[46vh] min-h-[360px] overflow-hidden rounded-xl bg-zinc-950" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
-      {/* fondo: degradado del deporte y escudos grandes difuminados */}
+      {/* fondo: captura de la emisión o imagen del equipo; debajo, degradado del deporte y escudos difuminados */}
       <div className={`absolute inset-0 bg-gradient-to-br ${accent} via-zinc-950 to-black`} />
+      {bg && <img src={img(bg)} alt="" className="absolute inset-0 h-full w-full object-cover opacity-90" />}
       {teams?.home.logo && <img src={teams.home.logo} alt="" className="pointer-events-none absolute -left-10 top-1/2 size-[420px] -translate-y-1/2 object-contain opacity-15 blur-sm" />}
       {teams?.away.logo && <img src={teams.away.logo} alt="" className="pointer-events-none absolute right-[300px] top-1/2 size-[420px] -translate-y-1/2 object-contain opacity-15 blur-sm" />}
-      <div className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/30 to-transparent" />
+      <div className={`absolute inset-0 bg-gradient-to-r ${bg ? "from-black/90 via-black/55 to-black/20" : "from-black/70 via-black/30 to-transparent"}`} />
+      {bg && <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/80 to-transparent" />}
 
       <div className="relative flex h-full">
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-3 p-8">

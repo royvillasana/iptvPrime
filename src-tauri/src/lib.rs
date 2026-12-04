@@ -1062,6 +1062,8 @@ fn start_hls_server(dir: PathBuf, img_dir: PathBuf, subs_dir: PathBuf, ua: std::
                 Some("ts") => "video/mp2t",
                 Some("m4s") | Some("mp4") => "video/mp4",
                 Some("vtt") => "text/vtt; charset=utf-8",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                Some("png") => "image/png",
                 _ => "application/octet-stream",
             };
             let data = std::fs::read(&file).unwrap_or_default();
@@ -2877,6 +2879,43 @@ fn check_reminders(app: &AppHandle) {
     if changed { save_reminders(&state); let _ = app.emit("reminders-updated", ()); }
 }
 
+/// Fotograma actual de un canal en directo (captura con ffmpeg, caché de 3 min) servido por el servidor local,
+/// para usarlo de fondo en el hero de la portada.
+#[tauri::command]
+async fn channel_frame(app: AppHandle, key: usize) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let (url, ua, dir, port) = {
+        let store = state.store.lock().unwrap();
+        let ch = store.channels.get(key).ok_or("Canal no encontrado")?;
+        (ch.url.clone(), state.config.lock().unwrap().user_agent.clone(), state.hls_dir.clone(), state.port)
+    };
+    let file = dir.join(format!("frame-{key}.jpg"));
+    let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+    if !matches!(age, Some(a) if a < Duration::from_secs(180)) {
+        let _ = std::fs::create_dir_all(&dir);
+        let (u, a, f) = (url, ua, file.clone());
+        let got = tauri::async_runtime::spawn_blocking(move || grab_frame(&u, &a, &f)).await.map_err(|e| e.to_string())?;
+        if got.is_none() { return Err("Sin captura".into()); }
+    }
+    let t = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    Ok(format!("http://127.0.0.1:{port}/frame-{key}.jpg?t={t}"))
+}
+
+/// Ficha de un equipo en TheSportsDB (clave gratuita de pruebas): imágenes de fondo (fanart, estadio, banner).
+#[tauri::command]
+async fn sportsdb_team(app: AppHandle, name: String) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    let key = format!("sdb:team:{}", fold(&name));
+    if let Some((t, v)) = state.api_cache.lock().unwrap().get(&key) {
+        if t.elapsed() < Duration::from_secs(24 * 3600) { return Ok(v.clone()); }
+    }
+    let q: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '\'' { c } else { ' ' }).collect();
+    let url = format!("https://www.thesportsdb.com/api/v1/json/123/searchteams.php?t={}", q.trim().replace(' ', "%20"));
+    let v = http_json(&url, PLUTO_UA, 20).await.unwrap_or(serde_json::json!({ "teams": null }));
+    state.api_cache.lock().unwrap().insert(key, (std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
 /// Lo llama el script inyectado en la ventana de una plataforma con su fila "Seguir viendo".
 #[tauri::command]
 fn platform_report(webview: tauri::Webview, state: State<'_, AppState>, app: AppHandle, platform: String, items: Vec<PlatItem>) -> Result<(), String> {
@@ -2999,7 +3038,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_config, reload, get_groups, search_now, search_later,
-            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_hide, platform_report, platforms_list, reminders_list, reminders_set, reminders_remove,
+            get_channel, categories_now, get_grid, get_facets_filtered, start_stream, stop_stream, open_external, open_platform, platform_hide, platform_report, platforms_list, reminders_list, reminders_set, reminders_remove, channel_frame, sportsdb_team,
             vod_categories, vod_list, vod_info, vod_url, vod_meta_progress, fetch_subs, tmdb,
             fav_lists, fav_create, fav_rename, fav_delete, fav_set, person_photo, espn,
             history_list, history_set, history_remove, channel_by_url, sports_events

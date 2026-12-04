@@ -46,7 +46,9 @@
     "allow-reminders-list",
     "allow-reminders-set",
     "allow-reminders-remove",
-    "notification:default"
+    "notification:default",
+    "allow-channel-frame",
+    "allow-sportsdb-team"
   ],
   "webviews": [
     "main"

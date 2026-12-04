@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-channel-frame"
+description = "Enables the channel_frame command without any pre-configured scope."
+commands.allow = ["channel_frame"]
+
+[[permission]]
+identifier = "deny-channel-frame"
+description = "Denies the channel_frame command without any pre-configured scope."
+commands.deny = ["channel_frame"]

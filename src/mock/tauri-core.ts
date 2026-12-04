@@ -26,6 +26,8 @@ let mockReminders: { id: string }[] = [];
 const handlers: Record<string, (a: Args) => unknown> = {
   open_platform: (a: Args) => { if (a.path) window.open((a.name === "netflix" ? "https://www.netflix.com" : "https://www.disneyplus.com") + a.path, "_blank"); },
   platform_hide: () => undefined,
+  channel_frame: () => "https://picsum.photos/seed/frame/1280/720",
+  sportsdb_team: () => ({ teams: [{ strTeam: "Equipo", strSport: "Soccer", strFanart1: "https://picsum.photos/seed/fanart/1280/720" }] }),
   reminders_list: () => mockReminders,
   reminders_set: (a: Args) => { const it = a.item as { id: string }; mockReminders = [...mockReminders.filter((r) => r.id !== it.id), it]; return mockReminders; },
   reminders_remove: (a: Args) => { mockReminders = mockReminders.filter((r) => r.id !== a.id); return mockReminders; },

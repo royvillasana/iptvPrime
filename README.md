@@ -5,7 +5,10 @@ y buscar por **lo que se está transmitiendo ahora**, no solo por nombre de cana
 
 - **Inicio** (portada): un hero con los eventos deportivos de la guía, en directo y de las próximas 24 h (fútbol,
   básquet, Fórmula 1, tenis…), uno por partido aunque lo den varios canales, con escudos y marcador de ESPN cuando el
-  título trae los equipos; rota solo cada 8 s y a la derecha lista lo que viene. Debajo, filas estilo Netflix:
+  título trae los equipos; rota solo cada 8 s y a la derecha lista lo que viene. De fondo lleva una imagen del
+  partido: si está en directo, una captura real de la emisión del canal (`channel_frame`, ffmpeg, caché de 3 min);
+  si no, o mientras llega, la imagen del equipo local de TheSportsDB (`sportsdb_team`, fanart o estadio, clave de
+  pruebas gratuita). Las tarjetas de "Deportes hoy" llevan la imagen del equipo atenuada. Debajo, filas estilo Netflix:
   **Seguir viendo** (películas y episodios a medias, con su barra de progreso y reanudación en el mismo punto),
   **Canales más vistos** (por tiempo de visionado), **Canales favoritos**, tus listas con películas y series, y
   películas y series añadidas recientemente y por género. El historial se guarda en `history.json` junto a la
