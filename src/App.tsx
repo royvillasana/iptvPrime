@@ -58,8 +58,17 @@ export default function App() {
   const showPlatform = useCallback((name: string, path?: string) => {
     const top = headerRef.current ? headerRef.current.getBoundingClientRect().bottom : 60;
     setPlatErr("");
+    // la pestaña recién pulsada se queda con el foco del teclado: se suelta para que espacio y flechas vayan a la plataforma
+    (document.activeElement as HTMLElement | null)?.blur?.();
     api.openPlatform(name, path, top).catch((e) => setPlatErr(String(e)));
   }, []);
+  useEffect(() => {
+    // si una tecla llega a la interfaz con una plataforma visible, se devuelve el foco a la plataforma
+    if (!isPlatform) return;
+    const onKey = () => { api.openPlatform(mode).catch(() => {}); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isPlatform, mode]);
   useEffect(() => {
     if (isPlatform) showPlatform(mode); else api.platformHide().catch(() => {});
   }, [mode, isPlatform, showPlatform]);

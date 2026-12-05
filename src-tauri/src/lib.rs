@@ -2684,6 +2684,8 @@ async fn open_platform(app: AppHandle, name: String, path: Option<String>, top: 
             .user_agent(ua)
             .initialization_script(PLATFORM_SCRIPT);
         let wv = win.add_child(builder, pos, size).map_err(|e| format!("No se pudo abrir {title}: {e}"))?;
+        // el teclado (espacio, flechas) debe ir a la plataforma desde el primer momento, no a la interfaz de la app
+        let _ = wv.set_focus();
         if std::env::var("GUIA_DEBUG").is_ok() { eprintln!("[platform] creado top={top} pedido pos={pos:?} size={size:?} -> bounds={:?} scale={:?} inner={:?}", wv.bounds(), win.scale_factor(), win.inner_size()); }
         // diagnóstico: con GUIA_DEBUG=1 en el entorno se abre el inspector web de la plataforma
         if std::env::var("GUIA_DEBUG").is_ok() { wv.open_devtools(); }
